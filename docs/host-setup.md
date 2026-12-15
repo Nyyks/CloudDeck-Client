@@ -83,7 +83,11 @@ anything outside your home directory:
 | USB passthrough | yes | **no** (the kernel's `vhci_hcd` needs root) |
 | Screen capture | KMS, like stock Sunshine (needs the `cap_sys_admin` file capability, which only root can set) | KWin's screencast protocol. Sunshine registers itself with KWin through a small file in `~/.local/share/applications`; no capability needed |
 
-The per-user launcher passes `capture=kwin` to the patched Sunshine, unless your
+The launcher passes the capture method to the patched Sunshine: `capture=kms`
+system-wide, `capture=kwin` per-user. Left to choose, Sunshine 2026.914 and newer
+also try the XDG screencast portal at startup. On a CloudDeck VM that waits for a
+"share your screen?" answer nobody can give, and Sunshine never starts serving.
+The launcher doesn't pass a method if your
 `~/.config/sunshine/sunshine.conf` sets a `capture` method itself. To force another
 one, put its name in `~/.config/clouddeck-client/sunshine-capture` (`auto` lets
 Sunshine choose). If the patched build can't capture this way, the health check

@@ -30,7 +30,9 @@
   file in `~/.local/share/applications`; it needs no capability. The per-user
   launcher passes `capture=kwin` (unless `sunshine.conf` sets a method, or
   `~/.config/clouddeck-client/sunshine-capture` overrides it), so Sunshine doesn't
-  pick the XDG portal, which would ask on screen and block startup. The health check
+  pick the XDG portal, which would ask on screen and block startup. The system-wide
+  launcher passes `capture=kms` for the same reason: Sunshine probes the portal even
+  when KMS works, and 2026.914 hung there on a CloudDeck VM. The health check
   now also fails when Sunshine serves but logged that it found no display or
   encoder, so a VM where this doesn't work goes back to stock.
 - **Agent as the user**, with `-usb=false`: display matching, clipboard and the

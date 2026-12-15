@@ -86,20 +86,33 @@ if [ "$MODE" = user ]; then
     # Per-user install: the agent socket lives in the user's runtime directory.
     [ -n "${CLOUDDECK_AGENT_SOCKET:-}" ] ||
         export CLOUDDECK_AGENT_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/clouddeck-client/agent.sock"
-    # Without root the build has no CAP_SYS_ADMIN, so KMS capture can't work. KWin's
-    # screencast protocol needs no capability (Sunshine registers itself with KWin
-    # through a desktop file in ~/.local/share/applications). Choose it explicitly,
-    # so Sunshine doesn't try the XDG portal first, which would ask on screen.
-    # Not when sunshine.conf already sets a capture method; override the choice with
-    # ~/.config/clouddeck-client/sunshine-capture (a method name, or "auto").
-    capture="$(head -n1 "$CFG/sunshine-capture" 2>/dev/null | tr -d ' \r')"
-    conf="${XDG_CONFIG_HOME:-$HOME/.config}/sunshine/sunshine.conf"
-    if [ -z "$capture" ]; then
-        if grep -Eq '^[[:space:]]*capture[[:space:]]*=' "$conf" 2>/dev/null; then capture=auto; else capture=kwin; fi
-    fi
-    [ "$capture" = auto ] || set -- "$@" "capture=$capture"
-    note="$note - per-user install, capture: $capture"
 fi
+
+# Choose the capture method explicitly. Left alone, Sunshine also probes the XDG
+# screencast portal at startup, even when KMS works. On a CloudDeck VM that opens
+# a "share your screen?" dialog nobody can answer, and Sunshine waits for it
+# forever without opening its ports (seen with the 2026.914 build).
+#   system install: KMS, like the stock Sunshine on CloudDeck (needs the
+#     CAP_SYS_ADMIN that install.sh sets on our binary)
+#   per-user install: KWin's screencast protocol. No CAP_SYS_ADMIN without root,
+#     and KWin needs none (Sunshine registers itself with KWin through a desktop
+#     file in ~/.local/share/applications).
+# Not when sunshine.conf already sets a capture method; override the choice with
+# ~/.config/clouddeck-client/sunshine-capture (a method name, or "auto").
+capture="$(head -n1 "$CFG/sunshine-capture" 2>/dev/null | tr -d ' \r')"
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/sunshine/sunshine.conf"
+if [ -z "$capture" ]; then
+    if grep -Eq '^[[:space:]]*capture[[:space:]]*=' "$conf" 2>/dev/null; then
+        capture=auto
+    elif [ "$MODE" = user ]; then
+        capture=kwin
+    else
+        capture=kms
+    fi
+fi
+[ "$capture" = auto ] || set -- "$@" "capture=$capture"
+[ "$MODE" = user ] && note="$note - per-user install"
+note="$note, capture: $capture"
 
 log "starting PATCHED Sunshine ($(sed -n 's/^patch_id=//p' "$INFO"), based on $want$note)"
 exec "$PATCHED" "$@"

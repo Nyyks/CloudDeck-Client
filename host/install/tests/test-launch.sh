@@ -27,12 +27,14 @@ setup() {
 
 run() { # expected-word  [env...]
     local expect="$1"; shift
-    local out
+    local out want
+    # Expected extra arguments: EXTRA if set, else the mode's default capture method.
+    want="${EXTRA-$( [ "$expect" = PATCHED ] && [ "$(cat "$T/base/MODE" 2>/dev/null)" != user ] && echo capture=kms || true )}"
     out="$(env -i PATH="$T/bin:$PATH" HOME="$T/home" CDC_BASE="$T/base" CDC_STOCK="$T/stock" "$@" sh "$LAUNCH" --arg 2>/dev/null)"
-    if [ "$out" = "$expect --arg${EXTRA:+ $EXTRA}" ]; then
+    if [ "$out" = "$expect --arg${want:+ $want}" ]; then
         echo "ok   - $CASE"
     else
-        echo "FAIL - $CASE: expected '$expect --arg${EXTRA:+ $EXTRA}', got '$out'"; fails=$((fails + 1))
+        echo "FAIL - $CASE: expected '$expect --arg${want:+ $want}', got '$out'"; fails=$((fails + 1))
     fi
 }
 
@@ -106,16 +108,24 @@ check "agent socket in XDG_RUNTIME_DIR" grep -qx 'CLOUDDECK_AGENT_SOCKET=/run/us
 CASE="per-user install keeps a capture method set in sunshine.conf"; setup
 echo user > "$T/base/MODE"
 mkdir -p "$T/home/.config/sunshine"; printf 'capture = portal\n' > "$T/home/.config/sunshine/sunshine.conf"
-run PATCHED CDC_STOCK_VERSION=2026.914.233613
+EXTRA="" run PATCHED CDC_STOCK_VERSION=2026.914.233613
 
 CASE="per-user capture override file"; setup
 echo user > "$T/base/MODE"
 mkdir -p "$T/home/.config/clouddeck-client"; echo kms > "$T/home/.config/clouddeck-client/sunshine-capture"
 EXTRA="capture=kms" run PATCHED CDC_STOCK_VERSION=2026.914.233613
 
-CASE="system install passes no capture argument and no socket"; setup
-run PATCHED CDC_STOCK_VERSION=2026.914.233613
+CASE="system install picks KMS capture and no socket"; setup
+EXTRA="capture=kms" run PATCHED CDC_STOCK_VERSION=2026.914.233613
 check "no CLOUDDECK_AGENT_SOCKET in a system install" sh -c "! grep -q CLOUDDECK_AGENT_SOCKET '$T/env'"
+
+CASE="system install keeps a capture method set in sunshine.conf"; setup
+mkdir -p "$T/home/.config/sunshine"; printf 'capture=wlr\n' > "$T/home/.config/sunshine/sunshine.conf"
+EXTRA="" run PATCHED CDC_STOCK_VERSION=2026.914.233613
+
+CASE="system install: auto in the override file passes nothing"; setup
+mkdir -p "$T/home/.config/clouddeck-client"; echo auto > "$T/home/.config/clouddeck-client/sunshine-capture"
+EXTRA="" run PATCHED CDC_STOCK_VERSION=2026.914.233613
 
 CASE="first start after a deferred update schedules the check"; setup
 mkdir -p "$T/home/.config/clouddeck-client"; touch "$T/home/.config/clouddeck-client/pending-healthcheck"

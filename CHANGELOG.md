@@ -4,6 +4,13 @@ All notable changes are recorded here, following [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Fixed
+- Host, system-wide install: the patched Sunshine (2026.914) hung at startup and never
+  served, so the health check fell back to stock Sunshine (no microphone). It was waiting
+  for an answer to a screen-sharing prompt from the XDG portal, which it tries even when KMS
+  capture works. The launcher now passes `capture=kms` (`capture=kwin` per-user, as before),
+  unless `sunshine.conf` or `~/.config/clouddeck-client/sunshine-capture` chooses a method.
+
 ## [1.3.0] - 2026-12-15
 Host side for CloudDeck plans without root, self-updating host builds, and a host build for
 every new Sunshine release. The clients are unchanged since 1.2.2. Not yet verified on a VM by
