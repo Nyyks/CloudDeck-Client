@@ -1,22 +1,72 @@
 #!/bin/sh
-# CloudDeck-Client: run once (as the desktop user, via systemd-run) after install or
-# upgrade. Restarts Sunshine onto the patched build and verifies it serves within
-# 45 s. If it doesn't, disables the patched build and restarts stock Sunshine.
+# CloudDeck-Client: run as the desktop user (via systemd-run) after an install or
+# upgrade. Checks that the patched Sunshine serves; if it doesn't, disables the
+# patched build and restarts stock Sunshine.
+#   sunshine-healthcheck           restart Sunshine onto the patched build, then check
+#                                  that it serves within 45 s and found a working
+#                                  capture method and encoder
+#   sunshine-healthcheck --verify  no restart: the updated build has just started on
+#                                  its own (sunshine-launch schedules this after an
+#                                  update installed with --no-restart); check that
+#                                  it serves within 90 s
 UNIT=app-dev.lizardbyte.app.Sunshine.service
-PATCHED=/var/opt/clouddeck-client/sunshine/bin/sunshine
+SELF_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+BASE="${CDC_BASE:-$(dirname "$SELF_DIR")}"
+PATCHED="$BASE/sunshine/bin/sunshine"
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}/clouddeck-client"
+VERIFY=0
+[ "${1:-}" = --verify ] && VERIFY=1
 
 log() { echo "clouddeck-client healthcheck: $*" >&2; }
 
+notify() {
+    if command -v notify-send >/dev/null 2>&1; then
+        notify-send -a "CloudDeck Client" -i dialog-warning "$1" "$2"
+    else
+        gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
+            --method org.freedesktop.Notifications.Notify "CloudDeck Client" 0 dialog-warning "$1" "$2" '[]' '{}' -1
+    fi >/dev/null 2>&1
+}
+
+fail() {
+    log "FAILED: $1; falling back to stock"
+    echo "healthcheck failed at $(date -Is): $1" > "$CFG/sunshine-disabled"
+    echo "failed $(date -Is) $1" > "$CFG/last-healthcheck"
+    systemctl --user restart "$UNIT"
+    notify "CloudDeck host: back on stock Sunshine" \
+        "The patched Sunshine failed its check ($1). Streaming works as before; microphone, USB, clipboard and display matching are off. Details: ~/.config/clouddeck-client/last-healthcheck"
+    exit 1
+}
+
 mkdir -p "$CFG"
-rm -f "$CFG/sunshine-disabled"
-log "restarting $UNIT onto the patched build"
-systemctl --user restart "$UNIT"
+since="$(date +%s)"
+if [ "$VERIFY" -eq 0 ]; then
+    rm -f "$CFG/sunshine-disabled"
+    log "restarting $UNIT onto the patched build"
+    systemctl --user restart "$UNIT"
+    limit=45
+else
+    limit=90
+    log "checking the updated build"
+fi
 
 i=0
-while [ "$i" -lt 45 ]; do
+while [ "$i" -lt "$limit" ]; do
+    if [ "$VERIFY" -eq 1 ] && [ -f "$CFG/sunshine-disabled" ]; then
+        log "patched build was disabled meanwhile (crash loop?); nothing to check"
+        exit 1
+    fi
     if pgrep -u "$(id -u)" -f "^$PATCHED" >/dev/null 2>&1 &&
        curl -fsS -m 2 -o /dev/null http://127.0.0.1:47989/serverinfo 2>/dev/null; then
+        # Sunshine probes capture and encoders before it starts serving, and keeps
+        # serving when that fails, but then can't stream. Check its log.
+        if [ "$VERIFY" -eq 0 ]; then
+            sleep 2
+            if journalctl --user -u "$UNIT" --since "@$since" -o cat 2>/dev/null |
+               grep -q -e 'Unable to find display or encoder' -e 'Video failed to find working encoder'; then
+                fail "patched Sunshine serves but found no working capture method or encoder"
+            fi
+        fi
         log "OK: patched Sunshine is serving"
         echo "ok $(date -Is)" > "$CFG/last-healthcheck"
         exit 0
@@ -25,8 +75,4 @@ while [ "$i" -lt 45 ]; do
     sleep 1
 done
 
-log "FAILED: patched Sunshine not serving after 45 s; falling back to stock"
-echo "healthcheck failed at $(date -Is)" > "$CFG/sunshine-disabled"
-echo "failed $(date -Is)" > "$CFG/last-healthcheck"
-systemctl --user restart "$UNIT"
-exit 1
+fail "patched Sunshine not serving after $limit s"

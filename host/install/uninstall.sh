@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # Undo host/install/install.sh: Sunshine goes back to the stock RPM exactly as before.
-# A copy of this script is kept at /var/opt/clouddeck-client/uninstall.sh.
+# A copy of this script is kept at /var/opt/clouddeck-client/uninstall.sh (system
+# install, run it with sudo) or ~/.local/share/clouddeck-client/uninstall.sh
+# (per-user install, run it as yourself).
 #
-# Usage: sudo ./uninstall.sh [--purge] [--no-restart]
-#   default  : remove the unit drop-in (stock Sunshine runs again); keep files for reinstall
-#   --purge  : also delete /var/opt/clouddeck-client, /var/lib/clouddeck-client and the
-#              user's ~/.config/clouddeck-client and ~/.local/state/clouddeck-client
+# Usage: [sudo] ./uninstall.sh [--purge] [--no-restart]
+#   default  : remove the unit drop-in (stock Sunshine runs again), the agent and the
+#              update timer; keep files for reinstall
+#   --purge  : also delete the installed files, the install state and the user's
+#              ~/.config/clouddeck-client and ~/.local/state/clouddeck-client
 set -euo pipefail
 
-BASE=/var/opt/clouddeck-client
-STATE_DIR=/var/lib/clouddeck-client
 UNIT=app-dev.lizardbyte.app.Sunshine.service
 PURGE=0
 RESTART=1
@@ -21,11 +22,20 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --purge) PURGE=1; shift ;;
         --no-restart) RESTART=0; shift ;;
-        -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
         *) die "unknown option $1" ;;
     esac
 done
-[ "$(id -u)" -eq 0 ] || die "run as root: sudo $0"
+
+if [ "$(id -u)" -eq 0 ]; then
+    MODE=system
+    BASE=/var/opt/clouddeck-client
+    STATE_DIR=/var/lib/clouddeck-client
+else
+    MODE=user
+    BASE="$HOME/.local/share/clouddeck-client"
+    STATE_DIR="$HOME/.local/state/clouddeck-client"
+fi
 
 TARGET_USER=""
 DROPIN=""
@@ -33,10 +43,26 @@ if [ -f "$STATE_DIR/install-state" ]; then
     TARGET_USER="$(sed -n 's/^user=//p' "$STATE_DIR/install-state")"
     DROPIN="$(sed -n 's/^dropin=//p' "$STATE_DIR/install-state")"
 fi
-[ -n "$TARGET_USER" ] || TARGET_USER="$(getent passwd 1000 | cut -d: -f1)"
+if [ "$MODE" = user ]; then
+    TARGET_USER="$(id -un)"
+    TARGET_HOME="$HOME"
+else
+    [ -n "$TARGET_USER" ] || TARGET_USER="$(getent passwd 1000 | cut -d: -f1)"
+    TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+fi
 TARGET_UID="$(id -u "$TARGET_USER")"
-TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
-[ -n "$DROPIN" ] || DROPIN="$TARGET_HOME/.config/systemd/user/$UNIT.d/zz-clouddeck-client.conf"
+USER_UNITS="$TARGET_HOME/.config/systemd/user"
+[ -n "$DROPIN" ] || DROPIN="$USER_UNITS/$UNIT.d/zz-clouddeck-client.conf"
+
+as_user() {
+    if [ "$MODE" = system ]; then
+        runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TARGET_UID/bus" "$@"
+    else
+        env XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$TARGET_UID}" \
+            DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$TARGET_UID/bus}" "$@"
+    fi
+}
 
 if [ -e "$DROPIN" ]; then
     BK="$STATE_DIR/backup/uninstall-$(date +%Y%m%d-%H%M%S)"
@@ -49,22 +75,32 @@ else
     info "no drop-in found; Sunshine already runs stock"
 fi
 
-as_user() {
-    runuser -u "$TARGET_USER" -- env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" \
-        DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TARGET_UID/bus" "$@"
-}
+# Agent and updater units. Stopping the agent detaches every forwarded USB device and
+# restores the display mode if a stream changed it. The user units of a per-user
+# install are removed by either mode (a system install replaces them).
+for u in clouddeck-host-update.timer clouddeck-host-update.service clouddeck-agent.service; do
+    if [ -f "$USER_UNITS/$u" ]; then
+        as_user systemctl --user disable --now "$u" >/dev/null 2>&1 || true
+        rm -f "$USER_UNITS/$u"
+        info "stopped and removed the per-user $u"
+    fi
+done
 as_user systemctl --user daemon-reload || true
-[ -d "$STATE_DIR" ] && echo "$(date -Is) uninstall purge=$PURGE" >> "$STATE_DIR/changes.log"
-
-# Host agent: stop it (this detaches every forwarded USB device and restores the
-# display mode if a stream changed it) and remove its unit.
-if [ -f /etc/systemd/system/clouddeck-agent.service ]; then
-    systemctl disable --now clouddeck-agent.service >/dev/null 2>&1 || true
-    rm -f /etc/systemd/system/clouddeck-agent.service
+if [ "$MODE" = system ]; then
+    for u in clouddeck-host-update.timer clouddeck-host-update.service clouddeck-agent.service; do
+        if [ -f "/etc/systemd/system/$u" ]; then
+            systemctl disable --now "$u" >/dev/null 2>&1 || true
+            rm -f "/etc/systemd/system/$u"
+            info "stopped and removed $u"
+        fi
+    done
     rm -rf /etc/clouddeck-client
     systemctl daemon-reload
-    info "stopped and removed clouddeck-agent"
+elif [ -f /etc/systemd/system/clouddeck-agent.service ]; then
+    echo "NOTE: a system-wide install's agent and update timer are still there; remove them with" >&2
+    echo "      sudo /var/opt/clouddeck-client/uninstall.sh" >&2
 fi
+[ -d "$STATE_DIR" ] && echo "$(date -Is) uninstall mode=$MODE purge=$PURGE" >> "$STATE_DIR/changes.log"
 
 if [ "$PURGE" -eq 1 ]; then
     # Only remove the patched files once nothing runs from them.
@@ -88,7 +124,12 @@ if [ "$RESTART" -eq 1 ]; then
 fi
 
 if [ "$PURGE" -eq 1 ]; then
-    rm -rf "$BASE" "$STATE_DIR" "$TARGET_HOME/.config/clouddeck-client" "$TARGET_HOME/.local/state/clouddeck-client"
-    info "purged $BASE, $STATE_DIR and the user's clouddeck-client state"
+    # Sunshine's KWin screen-capture permission files for our builds (per-user installs).
+    for f in "$TARGET_HOME"/.local/share/applications/*.kwin*.desktop; do
+        [ -f "$f" ] && grep -q "^Exec=$TARGET_HOME/.local/share/clouddeck-client/" "$f" && rm -f "$f"
+    done
+    rm -rf "$BASE" "$STATE_DIR" "$TARGET_HOME/.local/share/clouddeck-client" \
+        "$TARGET_HOME/.config/clouddeck-client" "$TARGET_HOME/.local/state/clouddeck-client"
+    info "purged $BASE, $STATE_DIR and the user's clouddeck-client files"
 fi
 info "done"

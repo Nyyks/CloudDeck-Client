@@ -81,7 +81,10 @@ type Attachment struct {
 
 // Server handles agent requests.
 type Server struct {
-	VHCI    Controller
+	VHCI Controller
+	// NoUSB: USB passthrough is unavailable (per-user install without root, or
+	// vhci_hcd missing); hello doesn't offer it.
+	NoUSB   bool
 	Display Display // nil: display matching unavailable (no desktop user configured)
 	// Clipboard is the VM's clipboard (nil: clipboard sync unavailable).
 	Clipboard     clipboard.Clipboard
@@ -133,9 +136,17 @@ func (s *Server) handle(c net.Conn) {
 		c.Close()
 		return
 	}
+	if s.NoUSB && strings.HasPrefix(req.Path, "/clouddeck/v1/usb/") {
+		fmt.Fprintf(c, "ERR USB passthrough is not available on this host (it needs the system-wide install)\n")
+		c.Close()
+		return
+	}
 	switch req.Path {
 	case "/clouddeck/v1/hello":
-		features := []string{"usb", "nettest"}
+		features := []string{"nettest"}
+		if !s.NoUSB {
+			features = append([]string{"usb"}, features...)
+		}
 		if s.Display != nil {
 			features = append(features, "display")
 		}

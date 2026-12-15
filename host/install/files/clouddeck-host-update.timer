@@ -1,0 +1,13 @@
+# Installed by CloudDeck-Client host/install/install.sh (system and per-user install).
+# Checks for a newer host bundle a few minutes after boot and every 6 hours.
+# Turn off: systemctl [--user] disable --now clouddeck-host-update.timer
+[Unit]
+Description=CloudDeck-Client: check for host updates
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=6h
+RandomizedDelaySec=20min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+# Installed by CloudDeck-Client host/install/install.sh (per-user install).
+# Started by clouddeck-host-update.timer; see docs/host-setup.md, "Updates".
+[Unit]
+Description=CloudDeck-Client: update the host side
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/clouddeck-client/libexec/clouddeck-host-update
+Nice=10
+IOSchedulingClass=idle

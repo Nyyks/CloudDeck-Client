@@ -1,0 +1,148 @@
+---
+# Keeps host bundles ready for new Sunshine releases. Once a day (and after every
+# Host run) this checks LizardByte's latest Sunshine release. If the latest
+# CloudDeck-Client release has no host bundle for it yet, it builds one with our
+# patch series (host.yml) and attaches it to that release. The VM's host updater
+# (clouddeck-host-update) then installs it as soon as CloudDeck's image moves to that
+# Sunshine version. If the patches no longer apply or the build fails, it opens an
+# issue: the patch series then needs a rebase (docs/adr/0003, 0014).
+#
+# The bundle is built from the release's own tag, so it carries that release's
+# scripts and agent. Repository variable SUNSHINE_WATCH_PRERELEASES=true also builds Sunshine's newest
+# pre-release (for an image that ships Sunshine's beta channel).
+name: Sunshine watch
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_run:
+    workflows: [Host]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      sunshine_tag:
+        description: 'Build this Sunshine tag now, e.g. v2026.1215.151033 (empty: check for new releases)'
+        required: false
+        default: ''
+      ref:
+        description: 'Build from this git ref, e.g. main after a patch rebase (empty: the latest release tag)'
+        required: false
+        default: ''
+
+concurrency:
+  group: sunshine-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      tags: ${{ steps.c.outputs.tags }}
+      release: ${{ steps.c.outputs.release }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.sunshine_tag }}
+          WATCH_PRE: ${{ vars.SUNSHINE_WATCH_PRERELEASES }}
+        run: |
+          set -euo pipefail
+          none() { echo "tags=[]" >> "$GITHUB_OUTPUT"; exit 0; }
+          # Latest CloudDeck-Client release (pre-releases and drafts don't count).
+          REL="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName 2>/dev/null || true)"
+          [ -n "$REL" ] || { echo "no release yet"; none; }
+          echo "release=$REL" >> "$GITHUB_OUTPUT"
+          ASSETS="$(gh release view "$REL" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+
+          cands=()
+          if [ -n "$INPUT_TAG" ]; then
+            cands=("$INPUT_TAG")
+          else
+            cands+=("$(gh api repos/LizardByte/Sunshine/releases/latest --jq .tag_name)")
+            if [ "${WATCH_PRE:-}" = true ]; then
+              pre="$(gh api 'repos/LizardByte/Sunshine/releases?per_page=20' \
+                --jq '[.[] | select(.prerelease and (.draft | not))][0].tag_name // empty')"
+              [ -z "$pre" ] || cands+=("$pre")
+            fi
+            # The pinned version too, in case the release lost its bundle.
+            cands+=("$(tr -d ' \r\n' < host/sunshine-patches/UPSTREAM_TAG)")
+          fi
+
+          new=()
+          for t in "${cands[@]}"; do
+            [[ "$t" =~ ^v[0-9][0-9.]*$ ]] || { echo "skipping odd tag '$t'"; continue; }
+            [[ " ${new[*]-} " == *" $t "* ]] && continue
+            if grep -q "^clouddeck-host-${t#v}-" <<<"$ASSETS"; then
+              echo "$REL already has a host bundle for Sunshine $t"; continue
+            fi
+            # A failed build has an open issue; don't retry it every day (a manual run does).
+            if [ -z "$INPUT_TAG" ] && [ -n "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+                 --search "in:title \"Host build failed for Sunshine $t\"" --json number --jq '.[].number')" ]; then
+              echo "Sunshine $t failed before (open issue); skipping"; continue
+            fi
+            echo "will build a host bundle for Sunshine $t and attach it to $REL"
+            new+=("$t")
+          done
+          [ "${#new[@]}" -gt 0 ] || none
+          echo "tags=$(printf '%s\n' "${new[@]}" | jq -R . | jq -cs .)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check
+    if: needs.check.outputs.tags != '' && needs.check.outputs.tags != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        sunshine_tag: ${{ fromJSON(needs.check.outputs.tags) }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/host.yml
+    with:
+      sunshine_tag: ${{ matrix.sunshine_tag }}
+      release_tag: ${{ needs.check.outputs.release }}
+      ref: ${{ inputs.ref || needs.check.outputs.release }}
+
+  report:
+    needs: [check, build]
+    if: always() && needs.build.result == 'failure'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open an issue per failed Sunshine version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAGS: ${{ needs.check.outputs.tags }}
+        run: |
+          set -euo pipefail
+          RUN="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          # Matrix jobs are named "build (<tag>) / <job>".
+          failed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure") | .name' | grep -o 'v[0-9][0-9.]*' | sort -u || true)"
+          [ -n "$failed" ] || failed="$(jq -r '.[]' <<<"$TAGS")"
+          for t in $failed; do
+            title="Host build failed for Sunshine $t"
+            if [ -n "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number --jq '.[].number')" ]; then
+              echo "issue already open: $title"; continue
+            fi
+            body="The scheduled build of the host bundle for Sunshine $t failed: $RUN
+
+          Most likely the patch series no longer applies to $t, or it doesn't compile. Until a
+          bundle exists, VMs on Sunshine $t run stock Sunshine (streaming works; mic, USB,
+          clipboard and display matching pause) and the host updater waits.
+
+          To fix: rebase host/sunshine-patches/*.patch on $t (build locally with
+          SUNSHINE_TAG=$t host/sunshine-patches/build-local.sh) and push. Then either make
+          a new release (the daily check builds $t for it), or run the Sunshine watch
+          workflow with sunshine_tag=$t and ref=main to attach a build to the current
+          release. Close this issue once the bundle is attached; the daily check skips $t
+          while it's open."
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          done

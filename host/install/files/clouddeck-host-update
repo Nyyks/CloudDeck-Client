@@ -1,0 +1,247 @@
+#!/usr/bin/env bash
+# CloudDeck-Client host updater. Looks for the newest host bundle built for this
+# VM's Sunshine version in the GitHub releases, and installs it (auto-update, the
+# default) or only tells the desktop user about it (notify only).
+# Run by clouddeck-host-update.timer a few minutes after boot and every 6 hours, as
+# root (system install) or as the desktop user (per-user install). By hand:
+#   clouddeck-host-update           check, and install if auto-update is on
+#   clouddeck-host-update --check   only report whether there is an update
+#   clouddeck-host-update --now     install an update now and switch Sunshine over
+#                                   right away (a running stream drops)
+# An update never interrupts a stream on its own: while a client is connected it is
+# installed with --no-restart and starts with the next Sunshine start (usually the
+# next VM start), where sunshine-launch checks it and falls back to stock if needed.
+# Settings: <state>/update.conf (auto_update=1|0), set by install.sh
+# --auto-update / --no-auto-update. Log: <state>/update.log, status: <state>/update-status.
+set -euo pipefail
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+BASE="${CDC_BASE:-$(dirname "$SELF_DIR")}"
+MODE="$(cat "$BASE/MODE" 2>/dev/null || echo system)"
+UNIT=app-dev.lizardbyte.app.Sunshine.service
+CHECK_ONLY=0
+NOW=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --check) CHECK_ONLY=1 ;;
+        --now) NOW=1 ;;
+        -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
+        *) echo "unknown option $1" >&2; exit 2 ;;
+    esac
+    shift
+done
+
+if [ "$MODE" = system ]; then
+    STATE_DIR="${CDC_STATE_DIR:-/var/lib/clouddeck-client}"
+    if [ "$(id -u)" -ne 0 ] && [ -z "${CDC_STATE_DIR:-}" ]; then
+        echo "this is a system-wide install: run as root (sudo $0)" >&2; exit 1
+    fi
+else
+    STATE_DIR="${CDC_STATE_DIR:-$HOME/.local/state/clouddeck-client}"
+fi
+[ -f "$STATE_DIR/install-state" ] || { echo "not installed ($STATE_DIR/install-state missing)" >&2; exit 1; }
+
+state() { sed -n "s/^$1=//p" "$STATE_DIR/install-state" | tail -n1; }
+TARGET_USER="$(state user)"
+TARGET_UID="$(id -u "$TARGET_USER" 2>/dev/null || id -u)"
+INSTALLED_BUNDLE="$(state bundle)"
+INSTALLED_RELEASE="$(state bundle_release)"
+REPO="$(sed -n 's/^repo=//p' "$BASE/BUNDLE-INFO" 2>/dev/null)"
+REPO="${CDC_REPO:-${REPO:-Nyyks/CloudDeck-Client}}"
+AUTO_UPDATE=1
+grep -qx 'auto_update=0' "$STATE_DIR/update.conf" 2>/dev/null && AUTO_UPDATE=0
+
+log() { echo "$(date -Is) $*" >> "$STATE_DIR/update.log"; echo "$*" >&2; }
+status() { echo "$(date -Is) $*" > "$STATE_DIR/update-status"; }
+
+# Run a command as the desktop user, in their session (notifications, journal).
+as_user() {
+    local env=(env XDG_RUNTIME_DIR="/run/user/$TARGET_UID" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$TARGET_UID/bus")
+    if [ "$(id -u)" -eq 0 ] && [ "$TARGET_UID" != 0 ]; then
+        runuser -u "$TARGET_USER" -- "${env[@]}" "$@"
+    else
+        "${env[@]}" "$@"
+    fi
+}
+
+# Desktop notification for the user. With a key, it is shown only once per key.
+notify() { # <title> <body> [once-key]
+    if [ -n "${3:-}" ]; then
+        grep -qxF "$3" "$STATE_DIR/notified" 2>/dev/null && return 0
+        echo "$3" >> "$STATE_DIR/notified"
+    fi
+    log "notify: $1: $2"
+    [ -n "${CDC_NO_NOTIFY:-}" ] && return 0
+    if command -v notify-send >/dev/null 2>&1; then
+        as_user notify-send -a "CloudDeck Client" -i system-software-update "$1" "$2"
+    else
+        as_user gdbus call --session --dest org.freedesktop.Notifications --object-path /org/freedesktop/Notifications \
+            --method org.freedesktop.Notifications.Notify "CloudDeck Client" 0 system-software-update "$1" "$2" '[]' '{}' -1
+    fi >/dev/null 2>&1 || true
+}
+
+# Prints the download URL of the newest matching bundle from a GitHub releases list
+# (JSON on stdin, newest release first). Pre-releases (tags with "-") are skipped.
+pick_bundle() { # <sunshine-version> [fedora-version]
+    local ver_re fc_re=""
+    ver_re="$(printf '%s' "$1" | sed 's/[.]/\\./g')"
+    [ -n "${2:-}" ] && fc_re="-fc$2-"
+    grep -o '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]*"' |
+        sed 's/.*"\(https:[^"]*\)"$/\1/' |
+        grep -E "/releases/download/[^/-]+/clouddeck-host-${ver_re}-p[^/]*\.tar\.gz$" |
+        { if [ -n "$fc_re" ]; then grep -F -- "$fc_re"; else cat; fi; } |
+        head -n1 || true
+}
+
+# Is <a> a newer release than <b>? Release tags are vMAJOR.MINOR.PATCH, a pre-release
+# (v1.3.0-beta.1) is older than its release. Anything else (dev-*, local-*, empty)
+# counts as older than every release.
+newer_release() { # <a> <b>
+    local a="$1" b="$2" ab bb
+    [[ "$a" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]] || return 1
+    [[ "$b" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]] || return 0
+    ab="${a%%-*}"; bb="${b%%-*}"
+    if [ "$ab" = "$bb" ]; then
+        [[ "$a" != *-* && "$b" == *-* ]]
+        return
+    fi
+    [ "$(printf '%s\n%s\n' "$ab" "$bb" | sort -V | tail -n1)" = "$ab" ]
+}
+
+# Is a client streaming right now? Sunshine logs CLIENT CONNECTED / DISCONNECTED.
+# If the journal can't be read, assume yes (never interrupt a stream by mistake).
+stream_active() {
+    local last
+    if [ "$MODE" = system ]; then
+        last="$(journalctl -b _UID="$TARGET_UID" _SYSTEMD_USER_UNIT="$UNIT" -o cat 2>/dev/null)" || return 0
+    else
+        last="$(journalctl --user -b -u "$UNIT" -o cat 2>/dev/null)" || return 0
+    fi
+    last="$(grep -E 'CLIENT (CONNECTED|DISCONNECTED)' <<<"$last" | tail -n1)"
+    [[ "$last" == *"CLIENT CONNECTED"* ]]
+}
+
+# Keep the active release, the one Sunshine runs from, and the newest other one.
+prune_releases() {
+    local active running keep_prev="" d
+    active="$(readlink -f "$BASE/sunshine" 2>/dev/null || true)"
+    running="$(for p in $(pgrep -u "$TARGET_UID" -f "^$BASE/" 2>/dev/null); do readlink -f "/proc/$p/exe" 2>/dev/null; done || true)"
+    local dirs=()
+    mapfile -t dirs < <(find "$BASE/releases" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%T@ %p\n' 2>/dev/null |
+        sort -rn | cut -d' ' -f2-)
+    for d in "${dirs[@]}"; do
+        d="$(readlink -f "$d")"
+        [ "$d" = "$active" ] && continue
+        grep -qxF "$d/bin/sunshine" <<<"$running" && continue
+        if [ -z "$keep_prev" ]; then keep_prev="$d"; continue; fi
+        case "$d" in "$BASE"/releases/?*) rm -rf -- "$d"; log "removed old release $d" ;; esac
+    done
+}
+
+mkdir -p "$STATE_DIR"
+exec 9>"$STATE_DIR/update.lock"
+flock -n 9 || { echo "another update is running" >&2; exit 0; }
+
+STOCK="${CDC_STOCK_VERSION-$(rpm -q --qf '%{VERSION}' Sunshine 2>/dev/null || true)}"
+[ -n "$STOCK" ] || { log "no stock Sunshine RPM; nothing to do"; exit 0; }
+# shellcheck disable=SC1090
+FC="$( (. "${CDC_OS_RELEASE:-/etc/os-release}" && echo "${VERSION_ID:-}") 2>/dev/null || true)"
+[[ "$FC" =~ ^[0-9]+$ ]] || FC=""
+
+if [ -n "${CDC_RELEASES_JSON:-}" ]; then
+    releases="$(cat "$CDC_RELEASES_JSON")"
+else
+    releases="$(curl -fsSL --retry 3 --max-time 60 -H 'Accept: application/vnd.github+json' \
+        "https://api.github.com/repos/$REPO/releases?per_page=30")" ||
+        { log "could not reach GitHub to check for updates"; exit 0; }
+fi
+URL="$(pick_bundle "$STOCK" "$FC" <<<"$releases")"
+
+if [ -z "$URL" ]; then
+    status "no host bundle for Sunshine $STOCK yet (installed: ${INSTALLED_BUNDLE:-?})"
+    if [ "$(state built_for)" != "$STOCK" ] && [ "$(state allow_stock_version)" != "$STOCK" ]; then
+        notify "CloudDeck host: waiting for an update" \
+            "This CloudDeck now has Sunshine $STOCK, and there is no CloudDeck Client host build for it yet, so stock Sunshine runs: streaming works, microphone, USB, clipboard and display matching are paused. The build is installed automatically once it's released." \
+            "missing-$STOCK"
+    fi
+    log "no bundle for Sunshine $STOCK in $REPO's releases"
+    exit 0
+fi
+
+ASSET="$(basename "$URL")"
+CANDIDATE="${ASSET%.tar.gz}"
+TAG="$(sed 's|.*/releases/download/\([^/]*\)/.*|\1|' <<<"$URL")"
+if [ "$CANDIDATE" = "$INSTALLED_BUNDLE" ] && [ "$TAG" = "$INSTALLED_RELEASE" ]; then
+    status "up to date: $CANDIDATE ($TAG)"
+    log "up to date ($CANDIDATE from $TAG)"
+    exit 0
+fi
+if newer_release "$INSTALLED_RELEASE" "$TAG"; then
+    status "installed $INSTALLED_BUNDLE ($INSTALLED_RELEASE) is newer than $TAG; not downgrading"
+    log "installed release $INSTALLED_RELEASE is newer than $TAG; not downgrading"
+    exit 0
+fi
+
+dev_install=0
+[[ "$INSTALLED_RELEASE" =~ ^v[0-9] ]] || [ -z "$INSTALLED_RELEASE" ] || dev_install=1
+if [ "$CHECK_ONLY" -eq 1 ] || { [ "$NOW" -eq 0 ] && { [ "$AUTO_UPDATE" -eq 0 ] || [ "$dev_install" -eq 1 ]; }; }; then
+    status "update available: $CANDIDATE ($TAG), installed: ${INSTALLED_BUNDLE:-?} (${INSTALLED_RELEASE:-?})"
+    how="sudo /var/opt/clouddeck-client/libexec/clouddeck-host-update --now"
+    # shellcheck disable=SC2088 # shown to the user, not expanded
+    [ "$MODE" = user ] && how="~/.local/share/clouddeck-client/libexec/clouddeck-host-update --now"
+    notify "CloudDeck host update available" \
+        "CloudDeck Client $TAG has a new host build for this CloudDeck. Install it in Konsole with: $how" \
+        "available-$CANDIDATE-$TAG"
+    echo "update available: $CANDIDATE ($TAG)"
+    exit 0
+fi
+
+# ---------------------------------------------------------------- install
+WORK="$STATE_DIR/update"
+rm -rf "$WORK"
+mkdir -p "$WORK/x"
+trap 'rm -rf "$WORK"' EXIT
+log "downloading $URL"
+if [ -n "${CDC_DOWNLOAD_DIR:-}" ]; then
+    cp "$CDC_DOWNLOAD_DIR/$ASSET" "$CDC_DOWNLOAD_DIR/$ASSET.sha256" "$WORK/"
+else
+    curl -fsSL --retry 3 --max-time 900 -o "$WORK/$ASSET" "$URL" &&
+        curl -fsSL --retry 3 --max-time 60 -o "$WORK/$ASSET.sha256" "$URL.sha256" ||
+        { log "download failed"; status "update to $CANDIDATE failed: download"; exit 1; }
+fi
+(cd "$WORK" && sha256sum -c --quiet "$ASSET.sha256") ||
+    { log "checksum mismatch for $ASSET"; status "update to $CANDIDATE failed: checksum"; exit 1; }
+tar -xzf "$WORK/$ASSET" -C "$WORK/x" --no-same-owner
+DIR="$(find "$WORK/x" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+[ -n "$DIR" ] && [ -x "$DIR/install.sh" ] || { log "bundle has no install.sh"; exit 1; }
+
+args=(--auto)
+[ "$MODE" = system ] && args+=(--user "$TARGET_USER")
+deferred=0
+if [ "$NOW" -eq 0 ] && stream_active; then
+    args+=(--no-restart)
+    deferred=1
+fi
+log "installing $CANDIDATE ($TAG): install.sh ${args[*]}"
+if ! "$DIR/install.sh" "${args[@]}" > "$WORK/install.log" 2>&1; then
+    cp "$WORK/install.log" "$STATE_DIR/update-install.log" 2>/dev/null || true
+    log "install failed; see $STATE_DIR/update-install.log"
+    status "update to $CANDIDATE failed: install.sh (see update-install.log)"
+    notify "CloudDeck host update failed" \
+        "Installing $CANDIDATE didn't work; nothing changed. Details: $STATE_DIR/update-install.log" \
+        "failed-$CANDIDATE-$TAG"
+    exit 1
+fi
+cp "$WORK/install.log" "$STATE_DIR/update-install.log" 2>/dev/null || true
+prune_releases
+
+if [ "$deferred" -eq 1 ]; then
+    status "installed $CANDIDATE ($TAG); active from the next Sunshine start"
+    notify "CloudDeck host updated" \
+        "CloudDeck Client $TAG's host build is installed. It takes over the next time the CloudDeck starts; your stream isn't interrupted."
+else
+    status "installed $CANDIDATE ($TAG); Sunshine switched over"
+    notify "CloudDeck host updated" \
+        "CloudDeck Client $TAG's host build is installed. Sunshine restarts onto it in a few seconds."
+fi
+log "updated to $CANDIDATE ($TAG)"

@@ -5,22 +5,29 @@
 #   - ~/.config/clouddeck-client/sunshine-disabled exists (set by the health check,
 #     by crash-loop detection below, or by hand)
 #   - the stock Sunshine version differs from the one our build is based on
-#     (a CloudDeck image update moved Sunshine; rebuild the patches first)
+#     (a CloudDeck image update moved Sunshine), unless the user chose at install
+#     time to run this build on exactly this Sunshine version anyway
+#     (<release>/ALLOW-STOCK-VERSION, written by install.sh)
 #   - the patched binary is missing or not executable
 #   - it started >= 5 times within 120 s (crash loop)
+# Lives in <base>/libexec: /var/opt/clouddeck-client (system install) or
+# ~/.local/share/clouddeck-client (per-user install, no root; <base>/MODE = user).
 # Everything is logged to the journal: journalctl --user -u app-dev.lizardbyte.app.Sunshine
 # CDC_* overrides exist only for host/install/tests/test-launch.sh.
-BASE="${CDC_BASE:-/var/opt/clouddeck-client}"
+SELF_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+BASE="${CDC_BASE:-$(dirname "$SELF_DIR")}"
 PATCHED="$BASE/sunshine/bin/sunshine"
 INFO="$BASE/sunshine/BUILD-INFO"
 STOCK="${CDC_STOCK:-/usr/bin/sunshine}"
 CFG="${XDG_CONFIG_HOME:-$HOME/.config}/clouddeck-client"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/clouddeck-client"
+MODE="$(cat "$BASE/MODE" 2>/dev/null || echo system)"
 
 log() { echo "clouddeck-client: $*" >&2; }
 
 mkdir -p "$CFG" "$STATE" 2>/dev/null
 reason=""
+note=""
 
 if [ -f "$CFG/sunshine-disabled" ]; then
     reason="disabled: $(head -c 200 "$CFG/sunshine-disabled" 2>/dev/null)"
@@ -28,10 +35,16 @@ elif [ ! -x "$PATCHED" ] || [ ! -r "$INFO" ]; then
     reason="patched build not installed"
 else
     want="$(sed -n 's/^upstream_tag=v\{0,1\}//p' "$INFO")"
-    have="${CDC_STOCK_VERSION:-$(rpm -q --qf '%{VERSION}' Sunshine 2>/dev/null)}"
-    if [ -z "$want" ] || [ "$want" != "$have" ]; then
-        reason="version mismatch: patched build is for $want, image has ${have:-no Sunshine RPM}"
+    have="${CDC_STOCK_VERSION-$(rpm -q --qf '%{VERSION}' Sunshine 2>/dev/null)}"
+    allowed="$(head -n1 "$BASE/sunshine/ALLOW-STOCK-VERSION" 2>/dev/null)"
+    if [ -n "$want" ] && [ "$want" = "$have" ]; then
+        :
+    elif [ -n "$want" ] && [ -n "$have" ] && [ "$allowed" = "$have" ]; then
+        note=" - version mismatch ignored on request: built for $want, image has $have"
     else
+        reason="version mismatch: patched build is for $want, image has ${have:-no Sunshine RPM}"
+    fi
+    if [ -z "$reason" ]; then
         # Crash-loop guard: record this start, count starts in the last 120 s.
         now="$(date +%s)"
         starts="$STATE/sunshine-starts"
@@ -44,10 +57,49 @@ else
     fi
 fi
 
+# The build finds its shaders, web UI and defaults relative to the working
+# directory (host/sunshine-patches/build.sh), so it runs from inside the release.
+if [ -z "$reason" ] && ! cd "$BASE/sunshine" 2>/dev/null; then
+    reason="cannot enter $BASE/sunshine"
+fi
+
 if [ -n "$reason" ]; then
     log "starting STOCK Sunshine ($reason)"
     exec "$STOCK" "$@"
 fi
 
-log "starting PATCHED Sunshine ($(sed -n 's/^patch_id=//p' "$INFO"), based on $want)"
+# An update was installed without restarting Sunshine (install.sh --no-restart, as
+# the host updater does). This is the first start of the new build: check it
+# serves, and fall back to stock if it doesn't.
+if [ -f "$CFG/pending-healthcheck" ]; then
+    rm -f "$CFG/pending-healthcheck"
+    if command -v systemd-run >/dev/null 2>&1; then
+        systemctl --user reset-failed clouddeck-sunshine-verify.service clouddeck-sunshine-verify.timer >/dev/null 2>&1
+        systemd-run --user --quiet --collect --unit=clouddeck-sunshine-verify --on-active=2 \
+            --description="CloudDeck-Client: check the updated Sunshine build" \
+            "$BASE/libexec/sunshine-healthcheck" --verify >/dev/null 2>&1 ||
+            log "could not schedule the post-update check"
+    fi
+fi
+
+if [ "$MODE" = user ]; then
+    # Per-user install: the agent socket lives in the user's runtime directory.
+    [ -n "${CLOUDDECK_AGENT_SOCKET:-}" ] ||
+        export CLOUDDECK_AGENT_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/clouddeck-client/agent.sock"
+    # Without root the build has no CAP_SYS_ADMIN, so KMS capture can't work. KWin's
+    # screencast protocol needs no capability (Sunshine registers itself with KWin
+    # through a desktop file in ~/.local/share/applications). Choose it explicitly,
+    # so Sunshine doesn't try the XDG portal first, which would ask on screen.
+    # Not when sunshine.conf already sets a capture method; override the choice with
+    # ~/.config/clouddeck-client/sunshine-capture (a method name, or "auto").
+    capture="$(head -n1 "$CFG/sunshine-capture" 2>/dev/null | tr -d ' \r')"
+    conf="${XDG_CONFIG_HOME:-$HOME/.config}/sunshine/sunshine.conf"
+    if [ -z "$capture" ]; then
+        if grep -Eq '^[[:space:]]*capture[[:space:]]*=' "$conf" 2>/dev/null; then capture=auto; else capture=kwin; fi
+    fi
+    [ "$capture" = auto ] || set -- "$@" "capture=$capture"
+    note="$note - per-user install, capture: $capture"
+fi
+
+log "starting PATCHED Sunshine ($(sed -n 's/^patch_id=//p' "$INFO"), based on $want$note)"
 exec "$PATCHED" "$@"

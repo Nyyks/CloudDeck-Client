@@ -1,5 +1,6 @@
 // Package usersession runs commands as the desktop user inside their Plasma session
-// (Wayland socket and session D-Bus); the agent itself runs as root.
+// (Wayland socket and session D-Bus). The agent runs as root (system install) or as
+// the desktop user itself (per-user install, no root).
 package usersession
 
 import (
@@ -53,7 +54,9 @@ func Runner(username, program string) (func(args ...string) ([]byte, error), err
 			"QT_QPA_PLATFORM=wayland",
 		}
 		cmd.Dir = "/"
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+		if needCredential(uid) {
+			cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(uid), Gid: uint32(gid)}}
+		}
 		var out, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &stderr
 		if err := cmd.Run(); err != nil {
@@ -65,6 +68,13 @@ func Runner(username, program string) (func(args ...string) ([]byte, error), err
 		}
 		return out.Bytes(), nil
 	}, nil
+}
+
+// needCredential reports whether commands must switch to uid. A per-user agent
+// already runs as the desktop user, and a non-root process can't call setgroups,
+// which switching credentials does.
+func needCredential(uid uint64) bool {
+	return uint64(os.Geteuid()) != uid
 }
 
 // waylandSocket finds the compositor socket (normally wayland-0).

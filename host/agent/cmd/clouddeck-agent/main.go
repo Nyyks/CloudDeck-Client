@@ -1,4 +1,6 @@
-// clouddeck-agent: CloudDeck-Client host agent (runs as root, systemd system unit).
+// clouddeck-agent: CloudDeck-Client host agent. Runs as root (system unit) for the
+// system-wide install, or as the desktop user (user unit, started with -usb=false)
+// for the per-user install, which needs no root and has no USB passthrough.
 // Reached only through Sunshine's /clouddeck/v1/* tunnel (patch 0002) over a Unix
 // socket. See docs/adr/0006-usb-passthrough.md, 0007-multi-monitor.md and
 // 0008-clipboard-sync.md.
@@ -31,18 +33,22 @@ func main() {
 	vhciRoot := flag.String("vhci", vhci.DefaultRoot, "vhci_hcd sysfs directory")
 	desktopUser := flag.String("desktop-user", "", "user owning the Plasma session (enables display matching)")
 	stateDir := flag.String("state-dir", "/var/lib/clouddeck-client", "where the display mode to restore is remembered")
+	usb := flag.Bool("usb", true, "offer USB passthrough (needs root for vhci_hcd)")
 	flag.Parse()
 
 	logger := log.New(os.Stderr, "", 0) // journald adds timestamps
 	logger.Printf("clouddeck-agent %s starting", version)
 
 	ctl := vhci.Controller{Root: *vhciRoot}
-	if err := ctl.EnsureLoaded(); err != nil {
+	noUSB := !*usb
+	if noUSB {
+		logger.Printf("USB passthrough off (-usb=false)")
+	} else if err := ctl.EnsureLoaded(); err != nil {
 		// Keep running: hello still works and the UI can show why USB is unavailable.
 		logger.Printf("warning: %v", err)
 	}
 
-	srv := &agent.Server{VHCI: ctl, Version: version, Log: logger}
+	srv := &agent.Server{VHCI: ctl, NoUSB: noUSB, Version: version, Log: logger}
 	var disp *display.Manager
 	if *desktopUser != "" {
 		run, err := usersession.Runner(*desktopUser, "kscreen-doctor")

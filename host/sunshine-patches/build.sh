@@ -5,8 +5,14 @@
 #   - installs to PREFIX instead of /usr, so it runs beside the stock RPM
 #     without rpm-ostree (docs/adr/0003)
 #   - CUDA off (the VM has an AMD GPU)
+#   - assets (shaders, web UI, defaults) are found relative to the working
+#     directory, like upstream's AppImage: sunshine-launch cd's into the release
+#     before starting it, so one build runs from /var/opt/clouddeck-client
+#     (system install) or from ~/.local/share/clouddeck-client (per-user install)
 # Run inside a fedora:43 container as root:
 #   host/sunshine-patches/build.sh <repo-root> <out-dir>
+# SUNSHINE_TAG=vX.Y.Z builds another upstream tag than UPSTREAM_TAG (CI does this
+# for new Sunshine releases, see .github/workflows/sunshine-watch.yml).
 set -euo pipefail
 
 REPO="$(cd "$1" && pwd)"
@@ -29,7 +35,8 @@ if ! command -v "gcc-$GCC" >/dev/null || [ "${FORCE_DEPS:-0}" = 1 ]; then
 fi
 [ "${DEPS_ONLY:-0}" = 1 ] && { echo "deps installed"; exit 0; }
 
-TAG="$(tr -d ' \r\n' < "$HERE/UPSTREAM_TAG")"
+TAG="${SUNSHINE_TAG:-$(tr -d ' \r\n' < "$HERE/UPSTREAM_TAG")}"
+case "$TAG" in v[0-9]*) ;; *) echo "bad Sunshine tag: $TAG"; exit 1 ;; esac
 
 echo "== source $TAG"
 if [ -d "$WORK/.git" ] && [ "$(git -C "$WORK" rev-parse -q --verify "refs/tags/$TAG^{commit}" 2>/dev/null)" = \
@@ -55,14 +62,28 @@ git switch -q -C cdc-patched cdc-base
 
 echo "== patches"
 APPLIED=0
+FUZZY=0
 while IFS= read -r p; do
   p="${p%%#*}"; p="$(echo "$p" | tr -d '[:space:]')"
   [ -z "$p" ] && continue
   echo "applying $p"
-  git am --3way "$HERE/$p"
+  if ! git am --3way "$HERE/$p"; then
+    # Newer Sunshine releases move the context around (CI builds every new release,
+    # .github/workflows/sunshine-watch.yml). Retry with fuzz; the build, and the
+    # CloudDeck unit tests that then run, catch a hunk that landed wrong.
+    git am --abort
+    echo "::warning::$p doesn't apply cleanly to $TAG; applying it with fuzz. Refresh the patch."
+    patch -p1 -F3 --no-backup-if-mismatch < "$HERE/$p" || { echo "$p doesn't apply to $TAG"; exit 1; }
+    git add -A -- . ':!build' ':!build-tests' ':!.venv' ':!node_modules' ':!stage'
+    subject="$(awk '/^Subject: /{s=$0; while ((getline l) > 0 && l ~ /^ /) s = s l; print s; exit}' "$HERE/$p" |
+      sed 's/^Subject: \[PATCH[^]]*\] //')"
+    git commit -q -m "$subject (applied with fuzz)"
+    FUZZY=1
+  fi
   APPLIED=$((APPLIED + 1))
 done < "$HERE/series"
 echo "$APPLIED patch(es) applied"
+[ "$FUZZY" = 1 ] && [ -z "${RUN_TESTS:-}" ] && RUN_TESTS=1
 shopt -s nullglob
 patch_files=("$HERE"/*.patch)
 shopt -u nullglob
@@ -83,6 +104,7 @@ cmake -B build -G "Unix Makefiles" -S . \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_INSTALL_PREFIX="$PREFIX" \
   -DSUNSHINE_ASSETS_DIR="$PREFIX/share/sunshine" \
+  -DSUNSHINE_ASSETS_DIR_DEF="./share/sunshine" \
   -DSUNSHINE_EXECUTABLE_PATH="$PREFIX/bin/sunshine" \
   -DSUNSHINE_ENABLE_DRM=ON -DSUNSHINE_ENABLE_KWIN=ON -DSUNSHINE_ENABLE_PORTAL=ON \
   -DSUNSHINE_ENABLE_WAYLAND=ON -DSUNSHINE_ENABLE_X11=ON -DSUNSHINE_ENABLE_CUDA=OFF \
@@ -121,6 +143,8 @@ patches_applied=$APPLIED
 patch_id=$PATCH_ID
 built=$(date -u +%FT%TZ)
 builder=fedora:$(rpm -E %fedora) gcc-$GCC
+assets=relative
+patches=$([ "$FUZZY" = 1 ] && echo fuzzy || echo clean)
 EOF
 cp "$REPO/LICENSE" "$ROOT/LICENSE.CloudDeck-Client"
 cp "$WORK/LICENSE" "$ROOT/LICENSE.Sunshine"

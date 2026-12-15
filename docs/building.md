@@ -1,13 +1,24 @@
 # Building
 
 Day-to-day builds and tests run **locally**. GitHub Actions only runs for `v*`
-release tags (publishing a GitHub Release), or on demand ("Run workflow").
+release tags (publishing a GitHub Release), or on demand ("Run workflow"). One
+exception: `sunshine-watch.yml` checks daily for a new Sunshine release and builds
+a host bundle for it (ADR-0014).
 
 ## Host: patched Sunshine + VM bundle (Docker)
 
 ```sh
 bash host/sunshine-patches/build-local.sh     # -> out/host/clouddeck-host-*.tar.gz
 CLEAN=1 bash host/sunshine-patches/build-local.sh   # from a fresh checkout
+SUNSHINE_TAG=v2026.1215.151033 bash host/sunshine-patches/build-local.sh   # another Sunshine version
+```
+
+Host script tests (no Docker, plain bash; `test-install.sh` as a normal user):
+
+```sh
+bash host/install/tests/test-launch.sh        # launcher fail-safes
+bash host/install/tests/test-healthcheck.sh   # health check
+bash host/install/tests/test-install.sh       # per-user install, updater, uninstall (stub systemctl/rpm)
 ```
 
 The script builds a `fedora:43` builder image once. The Sunshine checkout,

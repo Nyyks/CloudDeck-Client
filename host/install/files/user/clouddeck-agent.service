@@ -1,0 +1,15 @@
+# Installed by CloudDeck-Client host/install/install.sh (per-user install, no root).
+# The host agent as the desktop user: display matching, clipboard sync and the
+# network test. No USB passthrough (vhci_hcd needs root). Sunshine finds the socket
+# through CLOUDDECK_AGENT_SOCKET, set by sunshine-launch.
+[Unit]
+Description=CloudDeck-Client host agent (per-user: display matching, clipboard, network test)
+
+[Service]
+ExecStart=%h/.local/share/clouddeck-client/bin/clouddeck-agent -usb=false -socket %t/clouddeck-client/agent.sock -state-dir %h/.local/state/clouddeck-client -desktop-user %u
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

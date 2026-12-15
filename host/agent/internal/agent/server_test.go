@@ -240,3 +240,30 @@ func TestHelloAndUnknown(t *testing.T) {
 		t.Fatalf("bad busid = %q", r)
 	}
 }
+
+// A per-user install (no root) runs the agent with NoUSB: hello leaves USB out and
+// the USB operations are refused with a reason.
+func TestHelloWithoutUSB(t *testing.T) {
+	s := &Server{VHCI: newFake(), NoUSB: true, Version: "1.2.3"}
+	l, _ := net.Listen("unix", t.TempDir()+"/a.sock")
+	defer l.Close()
+	go s.Serve(l)
+	ask := func(line string) string {
+		c, err := net.Dial("unix", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		io.WriteString(c, line)
+		r, _ := bufio.NewReader(c).ReadString('\n')
+		return r
+	}
+	if r := ask("CDC1 " + fp + " /clouddeck/v1/hello\n"); !strings.HasPrefix(r, `OK {"agent":"clouddeck-agent","features":["nettest"],"version":"1.2.3"}`) {
+		t.Fatalf("hello = %q", r)
+	}
+	for _, op := range []string{"/clouddeck/v1/usb/list", "/clouddeck/v1/usb/attach?busid=1-2"} {
+		if r := ask("CDC1 " + fp + " " + op + "\n"); !strings.HasPrefix(r, "ERR USB passthrough is not available") {
+			t.Fatalf("%s = %q", op, r)
+		}
+	}
+}

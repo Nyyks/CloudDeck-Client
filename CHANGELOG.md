@@ -4,6 +4,36 @@ All notable changes are recorded here, following [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- **Host install without root** (docs/host-setup.md, ADR-0014). For CloudDeck plans without
+  sudo, `./install.sh` (no `sudo`) installs the host side for the desktop user only, in
+  `~/.local/share/clouddeck-client`, with user units for the agent and the updater. Microphone,
+  clipboard, display matching and the network test work; USB passthrough needs the
+  system-wide install. Without root Sunshine can't use KMS capture, so the patched build
+  captures through KWin there.
+- **Host updates install themselves.** A timer on the VM (5 minutes after boot, then every
+  6 hours) installs the newest host bundle for the VM's Sunshine version from the releases.
+  It never interrupts a stream: during one, the update takes over at the next VM start and is
+  checked then. Desktop notifications on the VM when an update was installed or failed, or
+  when the VM's Sunshine has no host build yet. `--no-auto-update` (or `auto_update=0`)
+  makes it notify only.
+- CI builds a host bundle for **every new Sunshine release** (`sunshine-watch.yml`, daily) and
+  attaches it to the latest release, so one is ready when CloudDeck's image updates. If our
+  patches no longer apply or build, it opens an issue. Patches that only need fuzz to apply
+  are applied with fuzz, and the CloudDeck unit tests then run as well.
+
+### Changed
+- Version mismatch on install: `install.sh` still prints the error, then asks whether to
+  install anyway (`--ignore-version-mismatch` without a terminal). If you say yes, the
+  launcher runs the patched build on that exact Sunshine version; another image update brings
+  back the automatic fallback to stock.
+- The post-install health check also fails, and falls back to stock, when the patched
+  Sunshine serves but found no working capture method or encoder.
+- The patched Sunshine finds its assets relative to its release folder (like upstream's
+  AppImage), so the same build runs from `/var/opt` and from the home directory.
+- `install.sh --no-restart` now also leaves a running host agent alone; the new one starts
+  with the next boot.
+
 ## [1.2.2] - 2026-11-18
 System shortcuts on the Raspberry Pi and on Chromebooks. Verified by the owner on a Pi and a
 Chromebook.

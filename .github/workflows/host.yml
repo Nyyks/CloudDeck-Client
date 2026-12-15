@@ -6,7 +6,9 @@ permissions:
   contents: read
 
 # Normally built locally (host/sunshine-patches/build-local.sh). CI runs on
-# release tags or on demand via "Run workflow".
+# release tags, on demand via "Run workflow", and from sunshine-watch.yml, which
+# calls it for every new Sunshine release so a matching bundle is ready before
+# CloudDeck's image moves to that version.
 on:
   push:
     tags: ['v*']
@@ -16,33 +18,94 @@ on:
         description: 'Attach the bundle to this existing release, e.g. v1.0.0 (empty: artifact only)'
         required: false
         default: ''
+      sunshine_tag:
+        description: 'Sunshine tag to build, e.g. v2026.1215.151033 (empty: host/sunshine-patches/UPSTREAM_TAG)'
+        required: false
+        default: ''
+      ref:
+        description: 'Git ref to build from (empty: the branch or tag this runs on)'
+        required: false
+        default: ''
+  workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        required: false
+        default: ''
+      sunshine_tag:
+        type: string
+        required: false
+        default: ''
+      ref:
+        type: string
+        required: false
+        default: ''
 
 concurrency:
-  group: host-${{ github.ref }}-${{ inputs.release_tag }}
+  group: host-${{ github.ref }}-${{ inputs.release_tag }}-${{ inputs.sunshine_tag }}
   cancel-in-progress: true
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      sunshine_tag: ${{ steps.p.outputs.sunshine_tag }}
+      release_tag: ${{ steps.p.outputs.release_tag }}
+      bundle_release: ${{ steps.p.outputs.bundle_release }}
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: '${{ inputs.ref }}' }
+      - id: p
+        env:
+          IN_SUNSHINE: ${{ inputs.sunshine_tag }}
+          IN_RELEASE: ${{ inputs.release_tag }}
+        run: |
+          SUN="${IN_SUNSHINE:-$(tr -d ' \r\n' < host/sunshine-patches/UPSTREAM_TAG)}"
+          [[ "$SUN" =~ ^v[0-9][0-9.]*$ ]] || { echo "bad Sunshine tag: $SUN"; exit 1; }
+          REL="$IN_RELEASE"
+          [ -z "$REL" ] && [[ "$GITHUB_REF" == refs/tags/v* ]] && REL="$GITHUB_REF_NAME"
+          {
+            echo "sunshine_tag=$SUN"
+            echo "release_tag=$REL"
+            # Bundles from real releases are auto-installed by the host updater; others aren't.
+            echo "bundle_release=${REL:-dev-${GITHUB_SHA::7}}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Sunshine $SUN, release ${REL:-(none, artifact only)}"
+
   scripts:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with: { ref: '${{ inputs.ref }}' }
       - name: shellcheck
-        run: shellcheck -S warning host/install/*.sh host/install/files/sunshine-* host/install/tests/*.sh host/sunshine-patches/*.sh host/tools/*.sh
+        run: shellcheck -S warning host/install/*.sh host/install/files/sunshine-* host/install/files/clouddeck-host-update host/install/tests/*.sh host/sunshine-patches/*.sh host/tools/*.sh
       - name: launcher fail-safe tests
         run: bash host/install/tests/test-launch.sh
+      - name: health check tests
+        run: bash host/install/tests/test-healthcheck.sh
+      - name: per-user install, updater and uninstall tests
+        run: bash host/install/tests/test-install.sh
 
   sunshine:
+    needs: plan
     runs-on: ubuntu-24.04
     container: fedora:43
     steps:
       - name: Install git
         run: dnf -y install git
       - uses: actions/checkout@v5
-      - name: Build patched Sunshine
-        run: bash host/sunshine-patches/build.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/out"
+        with: { ref: '${{ inputs.ref }}' }
+      - name: Build patched Sunshine ${{ needs.plan.outputs.sunshine_tag }}
+        env:
+          SUNSHINE_TAG: ${{ needs.plan.outputs.sunshine_tag }}
+        run: |
+          bash host/sunshine-patches/build.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/out"
+          # Refs from before SUNSHINE_TAG existed build their pinned version instead.
+          ls out/clouddeck-sunshine-"${SUNSHINE_TAG#v}"-*.tar.zst >/dev/null 2>&1 ||
+            { echo "::error::built the wrong Sunshine version (this ref ignores SUNSHINE_TAG)"; ls out; exit 1; }
       - uses: actions/upload-artifact@v6
         with:
-          name: clouddeck-sunshine-fc43-x86_64
+          name: clouddeck-sunshine-${{ needs.plan.outputs.sunshine_tag }}-fc43-x86_64
           path: |
             out/*.tar.zst
             out/*.sha256
@@ -51,53 +114,50 @@ jobs:
           if-no-files-found: error
 
   bundle:
-    needs: [scripts, sunshine]
+    needs: [plan, scripts, sunshine]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+        with: { ref: '${{ inputs.ref }}' }
       - uses: actions/download-artifact@v5
-        with: { name: clouddeck-sunshine-fc43-x86_64, path: sun }
+        with: { name: 'clouddeck-sunshine-${{ needs.plan.outputs.sunshine_tag }}-fc43-x86_64', path: sun }
       - uses: actions/setup-go@v5
         with: { go-version: '1.27', cache: false }
       - name: Test and build the host agent (static Go)
         working-directory: host/agent
+        env:
+          BUNDLE_RELEASE: ${{ needs.plan.outputs.bundle_release }}
         run: |
           go vet ./... && go test -race -count=1 ./...
-          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA::7}" -o "$GITHUB_WORKSPACE/clouddeck-agent" ./cmd/clouddeck-agent
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BUNDLE_RELEASE}-${GITHUB_SHA::7}" -o "$GITHUB_WORKSPACE/clouddeck-agent" ./cmd/clouddeck-agent
       - name: Assemble host bundle
+        env:
+          BUNDLE_RELEASE: ${{ needs.plan.outputs.bundle_release }}
         run: |
-          NAME="$(basename sun/clouddeck-sunshine-*.tar.zst .tar.zst)"
-          B="clouddeck-host-${NAME#clouddeck-sunshine-}"
-          mkdir -p "$B/files"
-          cp host/install/install.sh host/install/uninstall.sh "$B/"
-          cp host/install/files/* "$B/files/"
-          cp sun/*.tar.zst sun/*.sha256 "$B/"
-          cp LICENSE "$B/"
-          cp clouddeck-agent host/tools/display-test.sh "$B/"
-          chmod +x "$B"/*.sh "$B"/files/sunshine-* "$B/clouddeck-agent"
-          tar -czf "$B.tar.gz" "$B"
-          sha256sum "$B.tar.gz" > "$B.tar.gz.sha256"
-          ls -l
+          bash host/install/make-bundle.sh sun/clouddeck-sunshine-*.tar.zst clouddeck-agent "$GITHUB_WORKSPACE/dist" "$BUNDLE_RELEASE"
+          ls -l dist
       - uses: actions/upload-artifact@v6
         with:
-          name: clouddeck-host-bundle
-          path: clouddeck-host-*.tar.gz*
+          name: clouddeck-host-bundle-${{ needs.plan.outputs.sunshine_tag }}
+          path: dist/clouddeck-host-*.tar.gz*
           if-no-files-found: error
 
   release:
-    # Tagged builds attach the server bundle to the GitHub Release (build.yml adds the clients).
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
-    needs: bundle
+    # Tagged builds attach the server bundle to the GitHub Release (build.yml adds the
+    # clients); sunshine-watch.yml attaches bundles for new Sunshine versions to the
+    # latest release.
+    if: needs.plan.outputs.release_tag != ''
+    needs: [plan, bundle]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v5
-        with: { name: clouddeck-host-bundle, path: dist }
+        with: { name: 'clouddeck-host-bundle-${{ needs.plan.outputs.sunshine_tag }}', path: dist }
       - name: Attach to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag || github.ref_name }}
+          TAG: ${{ needs.plan.outputs.release_tag }}
         run: |
           ls -l dist
           PRE=""; [[ "$TAG" == *-* ]] && PRE="--prerelease"

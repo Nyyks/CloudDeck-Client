@@ -49,21 +49,34 @@ Microphone, USB, clipboard, display switching and the network test need a patche
 and a small host agent. Run these in Konsole on the VM, inside a stream (SSH to the VM is blocked):
 
 1. In the VM's browser, download `clouddeck-host-*.tar.gz` and its `.sha256` from the
-   [latest release](../../releases/latest).
+   [latest release](../../releases/latest). If there are several, take the one for your VM's
+   Sunshine version (`rpm -q Sunshine` shows it).
 2. Install:
    ```sh
    cd ~/Downloads
    sha256sum -c clouddeck-host-*.tar.gz.sha256
    tar xzf clouddeck-host-*.tar.gz
    cd clouddeck-host-*/
-   sudo ./install.sh
+   sudo ./install.sh     # or, if your CloudDeck plan has no sudo: ./install.sh
    ```
+   Without `sudo` it installs just for you, in your home directory. Everything works
+   except USB passthrough, which needs root.
 3. About 15 seconds later Sunshine restarts and the stream drops. Reconnect.
 4. Check: `cat ~/.config/clouddeck-client/last-healthcheck` should start with `ok`.
 
 Nothing in the read-only Bazzite image changes. Stock Sunshine, its settings and pairings stay.
 If the patched Sunshine fails, or a CloudDeck image update brings a new Sunshine version, stock
-Sunshine starts instead. To undo everything: `sudo /var/opt/clouddeck-client/uninstall.sh --purge`.
+Sunshine starts instead. If the bundle is for another Sunshine version than the VM has, the
+installer says so and asks whether to install it anyway.
+
+**Updates install themselves.** A timer on the VM checks the releases every few hours and
+installs the host build for the VM's Sunshine version, without interrupting a stream: during a
+stream it takes over at the next VM start. CI builds a host bundle for every new Sunshine
+release, so one is usually ready before CloudDeck's image updates. You get a desktop
+notification on the VM when something changed.
+
+To undo everything: `sudo /var/opt/clouddeck-client/uninstall.sh --purge` (per-user install:
+`~/.local/share/clouddeck-client/uninstall.sh --purge`).
 Details: [host setup](docs/host-setup.md), [what changes on the VM](docs/host-changes.md).
 
 ## Documentation

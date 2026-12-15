@@ -3,9 +3,10 @@
 Every change made on the CloudDeck VM is recorded here: what, why, how to undo
 it, and whether it survives Bazzite updates. The install scripts back up every
 file they replace to `/var/lib/clouddeck-client/backup/<timestamp>/`, and log
-each run to `/var/lib/clouddeck-client/changes.log`.
+each run to `/var/lib/clouddeck-client/changes.log` (per-user install:
+`~/.local/state/clouddeck-client/`).
 
-## Changes made by `host/install/install.sh`
+## Changes made by `sudo host/install/install.sh` (system-wide install)
 
 | Path | Change | Undo | Survives OS update? |
 |---|---|---|---|
@@ -26,11 +27,33 @@ each run to `/var/lib/clouddeck-client/changes.log`.
 | KWin custom modes (e.g. 3840×1080@60) | Added by the agent when a stream needs a size the emulated monitor doesn't list. Stored by KWin in `~user/.local/share/kscreen/` | System Settings → Display → remove the custom mode | Yes (`/home`) |
 | Clipboard (runtime, during streams) | With clipboard sync on, the agent reads and sets the clipboard through Plasma's Klipper (`busctl --user` as the desktop user, ADR-0008). Nothing is written to disk by the agent; Klipper keeps its usual history | Turn the setting off in the client | — |
 | `/var/lib/clouddeck-client/display-restore.json` (only during streams) | The mode to switch back to, for crash recovery | Deleted after each restore | Yes |
+| `/var/opt/clouddeck-client/libexec/clouddeck-host-update`, `/var/opt/clouddeck-client/{MODE,BUNDLE-INFO}` | Host updater; install mode and which bundle is installed | `uninstall.sh --purge` | Yes |
+| `/etc/systemd/system/clouddeck-host-update.{service,timer}` (timer enabled) | Checks the GitHub releases 5 min after boot and every 6 h; installs a newer bundle for the VM's Sunshine (deferred to the next Sunshine start while a client is connected) and notifies the desktop user | `uninstall.sh` | Yes (`/etc`) |
+| `/var/lib/clouddeck-client/{update.conf,update.log,update-status,notified}` | Updater setting (`auto_update=1\|0`), log, last result, notifications already shown | `uninstall.sh --purge` | Yes |
+| `<release>/ALLOW-STOCK-VERSION` (only if you chose to ignore a version mismatch) | The one Sunshine version this build may run on although it was built for another | Reinstall a matching bundle, or `uninstall.sh --purge` | Yes |
+| `~user/.config/clouddeck-client/pending-healthcheck` (after an update installed with `--no-restart`) | Tells the launcher to check the new build on its first start | Removed by the launcher | Yes |
 
 **Not touched:** the OS image (no rpm-ostree), `/usr/bin/sunshine`,
 `~/.config/sunshine/*` (config, apps, pairing state), CloudDeck's own units and
 drop-ins (`clouddeck-*`, `/etc/systemd/user/...clouddeck-fast-start.conf`),
 firewalld, kernel modules, and the owner's `pictl-agent`.
+
+## Changes made by `./install.sh` without root (per-user install)
+
+Everything stays in the user's home. Same files as above, at these places:
+
+| Path | Change | Undo |
+|---|---|---|
+| `~/.local/share/clouddeck-client/{releases,sunshine,libexec,bin,MODE,BUNDLE-INFO,uninstall.sh}` | Patched Sunshine (no file capabilities), launcher, health check, updater, agent | `~/.local/share/clouddeck-client/uninstall.sh --purge` |
+| `~/.local/state/clouddeck-client/` | Install state, change log, backups, updater state, launcher start times, display mode to restore | `uninstall.sh --purge` |
+| `~/.config/systemd/user/app-dev.lizardbyte.app.Sunshine.service.d/zz-clouddeck-client.conf` | Same drop-in, `ExecStart` → the per-user launcher | `uninstall.sh` |
+| `~/.config/systemd/user/clouddeck-agent.service` (enabled) | Agent as a user unit (`-usb=false`); socket `$XDG_RUNTIME_DIR/clouddeck-client/agent.sock`, 0600 | `uninstall.sh` |
+| `~/.config/systemd/user/clouddeck-host-update.{service,timer}` (timer enabled) | Per-user updater | `uninstall.sh` |
+| `~/.local/share/applications/dev.lizardbyte.app.Sunshine.kwin<n>.desktop` | Written by the patched Sunshine itself: KWin allows its screencast protocol only to programs named in such a file | `uninstall.sh --purge`; Sunshine also removes stale ones |
+
+Not possible without root, so not done: file capabilities on the patched binary
+(capture goes through KWin instead of KMS), the `vhci-hcd` module and USB
+passthrough, anything in `/etc` or `/var`.
 
 ## Applied changes
 

@@ -2,6 +2,7 @@
 # Local build of the patched Sunshine and the VM host bundle, using Docker.
 #   host/sunshine-patches/build-local.sh            # build -> out/host/
 #   CLEAN=1 host/sunshine-patches/build-local.sh    # drop the cached checkout first
+#   SUNSHINE_TAG=v2026.1215.151033 host/sunshine-patches/build-local.sh   # another Sunshine version
 # Source checkout, build tree and ccache live in Docker volumes, so rebuilds
 # after a patch change only recompile what changed.
 set -euo pipefail
@@ -33,6 +34,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
     -v cdc-sunshine-uv:/root/.cache/uv \
     -e WORK=/work/sunshine \
     -e RUN_TESTS="${RUN_TESTS:-0}" \
+    -e SUNSHINE_TAG="${SUNSHINE_TAG:-}" \
     "$IMAGE" bash /src/host/sunshine-patches/build.sh /src /out
 fi
 
@@ -41,19 +43,9 @@ docker run --rm -v "$HOST_REPO:/src" -v cdc-go-cache:/root/.cache -w /src/host/a
   -e CGO_ENABLED=0 golang:1.27 sh -c \
   "go vet ./... && go test -count=1 ./... && go build -trimpath -ldflags '-s -w -X main.version=$(git -C "$REPO" rev-parse --short=7 HEAD)' -o /src/out/host/clouddeck-agent ./cmd/clouddeck-agent"
 
-# Assemble the bundle the VM installer expects (same layout as CI). The "-i" part
+# Assemble the bundle the VM installer expects (same script as CI). The "-i" part
 # identifies the installer revision, so a bundle with new scripts gets a new name.
 cd "$OUT"
 TB="$(ls -t clouddeck-sunshine-*.tar.zst | head -n1)"
-NAME="$(basename "$TB" .tar.zst)"
-INST_ID="$(cat "$REPO/host/install/install.sh" "$REPO/host/install/uninstall.sh" "$REPO/host/install/files/"* "$OUT/clouddeck-agent" | sha256sum | cut -c1-6)"
-B="clouddeck-host-${NAME#clouddeck-sunshine-}-i$INST_ID"
-rm -rf "$B" && mkdir -p "$B/files"
-cp "$REPO/host/install/install.sh" "$REPO/host/install/uninstall.sh" "$REPO/LICENSE" "$B/"
-cp "$REPO/host/install/files/"* "$B/files/"
-cp "$TB" "$TB.sha256" "$B/"
-cp "$OUT/clouddeck-agent" "$REPO/host/tools/display-test.sh" "$B/"
-chmod +x "$B"/*.sh "$B"/files/sunshine-* "$B/clouddeck-agent"
-tar -czf "$B.tar.gz" "$B"
-sha256sum "$B.tar.gz" > "$B.tar.gz.sha256"
-echo "bundle: $OUT/$B.tar.gz"
+INST_ID="$(cd "$REPO/host/install" && find install.sh uninstall.sh files -type f | sort | xargs cat | cat - "$OUT/clouddeck-agent" | sha256sum | cut -c1-6)"
+"$REPO/host/install/make-bundle.sh" "$OUT/$TB" "$OUT/clouddeck-agent" "$OUT" "local-$(git -C "$REPO" rev-parse --short=7 HEAD)" "-i$INST_ID"
