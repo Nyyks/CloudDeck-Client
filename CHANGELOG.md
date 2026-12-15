@@ -4,12 +4,22 @@ All notable changes are recorded here, following [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-15
+Host fix: the patched Sunshine now starts on CloudDeck VMs, so the microphone and the other
+host features work. The clients are unchanged since 1.2.2. Hosts on 1.3.0 that run on their
+own build's Sunshine version update themselves. A host that runs a build for another Sunshine
+version (mismatch ignored at install) needs one manual install of this release's bundle.
+
 ### Fixed
 - Host, system-wide install: the patched Sunshine (2026.914) hung at startup and never
   served, so the health check fell back to stock Sunshine (no microphone). It was waiting
   for an answer to a screen-sharing prompt from the XDG portal, which it tries even when KMS
   capture works. The launcher now passes `capture=kms` (`capture=kwin` per-user, as before),
   unless `sunshine.conf` or `~/.config/clouddeck-client/sunshine-capture` chooses a method.
+- CI: the host bundle job failed on 1.3.0 tags (relative paths in `make-bundle.sh`). The 1.3.0
+  bundle was built afterwards by the Sunshine watch.
+- Host builds: patches that don't apply cleanly are retried with fuzz 2, not 3. Fuzz 3 could
+  apply a hunk in the wrong place.
 
 ## [1.3.0] - 2026-12-15
 Host side for CloudDeck plans without root, self-updating host builds, and a host build for
