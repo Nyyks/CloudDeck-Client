@@ -4,6 +4,12 @@ All notable changes are recorded here, following [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-15
+Host side for CloudDeck plans without root, self-updating host builds, and a host build for
+every new Sunshine release. The clients are unchanged since 1.2.2. Not yet verified on a VM by
+the owner. Hosts on 1.2.2 or older need one manual install of this release's bundle; after that
+it updates itself.
+
 ### Added
 - **Host install without root** (docs/host-setup.md, ADR-0014). For CloudDeck plans without
   sudo, `./install.sh` (no `sudo`) installs the host side for the desktop user only, in
