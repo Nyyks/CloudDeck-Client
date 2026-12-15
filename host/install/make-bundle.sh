@@ -11,7 +11,7 @@
 # "-i<id>" so a bundle with new scripts gets a new name).
 set -euo pipefail
 
-TB="$1"; AGENT="$2"; OUT="$3"; RELEASE="$4"; SUFFIX="${5:-}"
+TB="$(realpath -- "$1")"; AGENT="$(realpath -- "$2")"; OUT="$(realpath -m -- "$3")"; RELEASE="$4"; SUFFIX="${5:-}"
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
 SRC="$REPO/host/install"
 [ -f "$TB" ] && [ -f "$TB.sha256" ] || { echo "missing $TB or its .sha256" >&2; exit 1; }

@@ -134,7 +134,8 @@ jobs:
         env:
           BUNDLE_RELEASE: ${{ needs.plan.outputs.bundle_release }}
         run: |
-          bash host/install/make-bundle.sh sun/clouddeck-sunshine-*.tar.zst clouddeck-agent "$GITHUB_WORKSPACE/dist" "$BUNDLE_RELEASE"
+          # Absolute paths: v1.3.0's make-bundle.sh cd's before it copies its inputs.
+          bash host/install/make-bundle.sh "$GITHUB_WORKSPACE"/sun/clouddeck-sunshine-*.tar.zst "$GITHUB_WORKSPACE/clouddeck-agent" "$GITHUB_WORKSPACE/dist" "$BUNDLE_RELEASE"
           ls -l dist
       - uses: actions/upload-artifact@v6
         with:

@@ -57,7 +57,8 @@ make_bundle() { # <sunshine-version> <release> [assets-line]
     tar --zstd -C "$st" -cf "$T/build/$name.tar.zst" var/opt/clouddeck-client
     (cd "$T/build" && sha256sum "$name.tar.zst" > "$name.tar.zst.sha256")
     printf '#!/bin/sh\nexit 0\n' > "$T/build/clouddeck-agent"; chmod +x "$T/build/clouddeck-agent"
-    bash "$SRC/make-bundle.sh" "$T/build/$name.tar.zst" "$T/build/clouddeck-agent" "$T/bundles/$rel" "$rel" >/dev/null
+    # Relative paths, as CI passes them.
+    (cd "$T" && bash "$SRC/make-bundle.sh" "build/$name.tar.zst" build/clouddeck-agent "bundles/$rel" "$rel" >/dev/null)
     rm -f "$T/build/$name.tar.zst" "$T/build/$name.tar.zst.sha256"
     BUNDLE_TGZ="$T/bundles/$rel/clouddeck-host-$ver-p2.abcd1234-fc43-x86_64.tar.gz"
     rm -rf "$T/x"; mkdir -p "$T/x"
