@@ -73,7 +73,7 @@ while IFS= read -r p; do
     # CloudDeck unit tests that then run, catch a hunk that landed wrong.
     git am --abort
     echo "::warning::$p doesn't apply cleanly to $TAG; applying it with fuzz. Refresh the patch."
-    patch -p1 -F3 --no-backup-if-mismatch < "$HERE/$p" || { echo "$p doesn't apply to $TAG"; exit 1; }
+    patch -p1 -F2 --no-backup-if-mismatch < "$HERE/$p" || { echo "$p doesn't apply to $TAG"; exit 1; }
     git add -A -- . ':!build' ':!build-tests' ':!.venv' ':!node_modules' ':!stage'
     subject="$(awk '/^Subject: /{s=$0; while ((getline l) > 0 && l ~ /^ /) s = s l; print s; exit}' "$HERE/$p" |
       sed 's/^Subject: \[PATCH[^]]*\] //')"

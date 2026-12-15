@@ -62,7 +62,7 @@
   Sunshine's latest release (optionally its newest pre-release), it calls
   `host.yml` (now reusable, with `sunshine_tag`, `release_tag` and `ref`) from the
   release's own tag and attaches the result. `build.sh` retries a patch that
-  doesn't apply with `patch -F3`, then also runs the CloudDeck unit tests and marks
+  doesn't apply with `patch -F2`, then also runs the CloudDeck unit tests and marks
   the build `patches=fuzzy`. A failure opens one issue per Sunshine version; the
   daily check skips that version while the issue is open.
 - No client-side reminder: the host notifies the user on the VM's own desktop,
