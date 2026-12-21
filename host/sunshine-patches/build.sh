@@ -35,6 +35,10 @@ if ! command -v "gcc-$GCC" >/dev/null || [ "${FORCE_DEPS:-0}" = 1 ]; then
     libappstream-glib vulkan-loader-devel libatomic xz libgudev-devel mesa-libGL-devel mesa-libgbm-devel \
     miniupnpc-devel nodejs-npm numactl-devel opus-devel pulseaudio-libs-devel qt6-qtbase-devel \
     qt6-qtsvg-devel systemd-udev uv "gcc$GCC" "gcc$GCC-c++" patch zstd file ccache
+  # The image's zstd tool can be older than the libzstd those packages pull in, and
+  # then refuses to run (fedora:45: zstd 1.5.7 with libzstd 1.6.0), which breaks the
+  # tar --zstd at the end. "install" leaves an installed package alone; upgrade it.
+  dnf -y upgrade --setopt=install_weak_deps=False zstd
 fi
 [ "${DEPS_ONLY:-0}" = 1 ] && { echo "deps installed"; exit 0; }
 
