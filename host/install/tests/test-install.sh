@@ -45,9 +45,9 @@ export PATH="$T/stubs:$PATH" CDC_OS_RELEASE="$T/sys/os-release" CDC_SYSTEM_USER_
     CDC_STOCK_ASSETS="$T/sys/assets" CDC_NO_NOTIFY=1 TEST_STOCK=2026.914.233613
 
 # A fake patched Sunshine build, packed like build.sh, then a bundle by make-bundle.sh.
-make_bundle() { # <sunshine-version> <release> [assets-line]
-    local ver="$1" rel="$2" assets="${3-assets=relative}" st="$T/stage-$1-$2" name
-    name="clouddeck-sunshine-$ver-p2.abcd1234-fc43-x86_64"
+make_bundle() { # <sunshine-version> <release> [assets-line]   (BUNDLE_FC: Fedora version, default 43)
+    local ver="$1" rel="$2" assets="${3-assets=relative}" st="$T/stage-$1-$2" name fc="${BUNDLE_FC:-43}"
+    name="clouddeck-sunshine-$ver-p2.abcd1234-fc$fc-x86_64"
     rm -rf "$st"; mkdir -p "$st/var/opt/clouddeck-client/sunshine/bin" "$st/var/opt/clouddeck-client/sunshine/share/sunshine"
     printf '#!/bin/sh\necho fake sunshine\n' > "$st/var/opt/clouddeck-client/sunshine/bin/sunshine"
     chmod +x "$st/var/opt/clouddeck-client/sunshine/bin/sunshine"
@@ -60,7 +60,7 @@ make_bundle() { # <sunshine-version> <release> [assets-line]
     # Relative paths, as CI passes them.
     (cd "$T" && bash "$SRC/make-bundle.sh" "build/$name.tar.zst" build/clouddeck-agent "bundles/$rel" "$rel" >/dev/null)
     rm -f "$T/build/$name.tar.zst" "$T/build/$name.tar.zst.sha256"
-    BUNDLE_TGZ="$T/bundles/$rel/clouddeck-host-$ver-p2.abcd1234-fc43-x86_64.tar.gz"
+    BUNDLE_TGZ="$T/bundles/$rel/clouddeck-host-$ver-p2.abcd1234-fc$fc-x86_64.tar.gz"
     rm -rf "$T/x"; mkdir -p "$T/x"
     tar -xzf "$BUNDLE_TGZ" -C "$T/x"
     BUNDLE_DIR="$(find "$T/x" -mindepth 1 -maxdepth 1 -type d)"
@@ -118,6 +118,23 @@ fi
 make_bundle 2026.914.233613 v9.9.8 ""
 out="$(bash "$BUNDLE_DIR/install.sh" </dev/null 2>&1)" && rc=0 || rc=$?
 check "per-user install refuses builds with fixed /var/opt assets" [ "$rc" -ne 0 ] && grep -q "only runs from /var/opt" <<<"$out"
+
+# ---------------------------------------------------------------- Fedora version (Pro plans run 45)
+printf 'ID=bazzite\nID_LIKE="fedora"\nVERSION_ID=45\n' > "$T/sys/os-release"
+active="$(readlink "$BASE/sunshine")"
+make_bundle 2026.914.233613 v9.9.9
+out="$(bash "$BUNDLE_DIR/install.sh" </dev/null 2>&1)" && rc=0 || rc=$?
+check "Fedora 45: a Fedora 43 bundle is refused" [ "$rc" -ne 0 ] && grep -q "built for Fedora 43, but this CloudDeck runs Fedora 45" <<<"$out"
+check "the refusal names the bundle to download" grep -q -- "-fc45-x86_64.tar.gz" <<<"$out"
+check "the refusal changes nothing" [ "$(readlink "$BASE/sunshine")" = "$active" ]
+out="$(bash "$BUNDLE_DIR/install.sh" --force </dev/null 2>&1)" && rc=0 || rc=$?
+check "--force installs it anyway, with a warning" [ "$rc" -eq 0 ] && grep -q "WARNING: this bundle is built for Fedora 43" <<<"$out"
+BUNDLE_FC=45 make_bundle 2026.914.233613 v9.9.9
+out="$(bash "$BUNDLE_DIR/install.sh" </dev/null 2>&1)" && rc=0 || rc=$?
+check "Fedora 45: the Fedora 45 bundle installs" [ "$rc" -eq 0 ] &&
+    [ "$(readlink "$BASE/sunshine")" = "$BASE/releases/clouddeck-sunshine-2026.914.233613-p2.abcd1234-fc45-x86_64" ]
+[ "$rc" -eq 0 ] || echo "$out"
+printf 'ID=bazzite\nID_LIKE="fedora"\nVERSION_ID=43\n' > "$T/sys/os-release"
 
 # back to the matching v9.9.9 build, deferred, notify-only
 make_bundle 2026.914.233613 v9.9.9

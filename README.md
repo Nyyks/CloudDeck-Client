@@ -48,10 +48,18 @@ About page checks for new versions.
 Microphone, USB, clipboard, display switching and the network test need a patched Sunshine
 and a small host agent. Run these in Konsole on the VM, inside a stream (SSH to the VM is blocked):
 
-1. In the VM's browser, download `clouddeck-host-*.tar.gz` and its `.sha256` from the
-   [latest release](../../releases/latest). If there are several, take the one for your VM's
-   Sunshine version (`rpm -q Sunshine` shows it).
-2. Install:
+1. Remove host bundles you downloaded before (browsers save a new download of the same name
+   as `…(1).tar.gz`, and the commands below would pick up the old one):
+   `rm -rf ~/Downloads/clouddeck-host-*`
+2. In the VM's browser, download `clouddeck-host-*.tar.gz` and its `.sha256` from the
+   [latest release](../../releases/latest). There is one per Sunshine version and Fedora
+   version: take `clouddeck-host-<Sunshine version>-…-fc<Fedora version>-x86_64.tar.gz`.
+   This shows both versions:
+   ```sh
+   . /etc/os-release; echo "Sunshine $(rpm -q --qf '%{VERSION}' Sunshine), Fedora $VERSION_ID"
+   ```
+   Standard CloudDeck plans run Fedora 43, Pro plans Fedora 45.
+3. Install:
    ```sh
    cd ~/Downloads
    sha256sum -c clouddeck-host-*.tar.gz.sha256
@@ -61,8 +69,8 @@ and a small host agent. Run these in Konsole on the VM, inside a stream (SSH to 
    ```
    Without `sudo` it installs just for you, in your home directory. Everything works
    except USB passthrough, which needs root.
-3. About 15 seconds later Sunshine restarts and the stream drops. Reconnect.
-4. Check: `cat ~/.config/clouddeck-client/last-healthcheck` should start with `ok`.
+4. About 15 seconds later Sunshine restarts and the stream drops. Reconnect.
+5. Check: `cat ~/.config/clouddeck-client/last-healthcheck` should start with `ok`.
 
 Nothing in the read-only Bazzite image changes. Stock Sunshine, its settings and pairings stay.
 If the patched Sunshine fails, or a CloudDeck image update brings a new Sunshine version, stock

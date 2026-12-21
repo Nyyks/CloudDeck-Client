@@ -67,6 +67,15 @@
   doesn't apply with `patch -F2`, then also runs the CloudDeck unit tests and marks
   the build `patches=fuzzy`. A failure opens one issue per Sunshine version; the
   daily check skips that version while the issue is open.
+- **One bundle per Fedora version** (amendment, 1.3.2). CloudDeck Pro runs Fedora 45,
+  the standard plans 43, and a build links against its Fedora's libraries.
+  `host/sunshine-patches/FEDORA_VERSIONS` lists the versions; `host.yml` builds
+  Sunshine in a `fedora:<version>` container for each (GCC as upstream's package:
+  14 up to 43, 15 from 44), and the watch tracks Sunshine and Fedora version pairs
+  (issues name both). `install.sh` compares the VM's Fedora with the bundle's
+  (`-fc<version>-`); the updater already picked bundles by Fedora version. A ref
+  without `FEDORA_VERSIONS` (1.3.1 and older) builds only Fedora 43, because its
+  `install.sh` refuses any other version.
 - No client-side reminder: the host notifies the user on the VM's own desktop,
   which they see while streaming, and installs updates itself.
 

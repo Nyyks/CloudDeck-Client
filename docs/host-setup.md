@@ -43,12 +43,22 @@ launcher starts **stock** Sunshine instead when:
 
 ## Install
 
-1. In the VM's browser (signed in to GitHub), open the repo's **Releases** and
+1. In Konsole, remove host bundles you downloaded before:
+   `rm -rf ~/Downloads/clouddeck-host-*`. A browser saves a new download of the
+   same name as `…(1).tar.gz`, and the commands in step 3 would pick up the old one.
+2. In the VM's browser (signed in to GitHub), open the repo's **Releases** and
    download `clouddeck-host-*.tar.gz` and its `.sha256` from the latest
-   release. The release can have bundles for several Sunshine versions: take the
-   one whose name starts with your VM's version (`rpm -q Sunshine` in Konsole
-   shows it).
-2. In Konsole:
+   release. The release has a bundle per Sunshine version and Fedora version
+   (CloudDeck's standard plans run Fedora 43, Pro plans Fedora 45): take
+   `clouddeck-host-<Sunshine version>-…-fc<Fedora version>-x86_64.tar.gz`. This
+   shows both versions:
+   ```sh
+   . /etc/os-release; echo "Sunshine $(rpm -q --qf '%{VERSION}' Sunshine), Fedora $VERSION_ID"
+   ```
+   `install.sh` refuses a bundle for another Fedora version (`--force` installs
+   it anyway, but its Sunshine most likely can't load its libraries there and the
+   launcher falls back to stock).
+3. In Konsole:
    ```sh
    cd ~/Downloads
    sha256sum -c clouddeck-host-*.tar.gz.sha256
@@ -57,9 +67,9 @@ launcher starts **stock** Sunshine instead when:
    sudo ./install.sh      # if your CloudDeck plan gives you sudo
    ./install.sh           # if it doesn't: per-user install, see below
    ```
-3. About 15 s later Sunshine restarts and **your stream drops**. Reconnect with
+4. About 15 s later Sunshine restarts and **your stream drops**. Reconnect with
    CloudDeck Client.
-4. Check the result:
+5. Check the result:
    ```sh
    cat ~/.config/clouddeck-client/last-healthcheck      # "ok ..." expected
    journalctl --user -u app-dev.lizardbyte.app.Sunshine -b | grep clouddeck-client

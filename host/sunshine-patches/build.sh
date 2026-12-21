@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Sunshine at UPSTREAM_TAG with our patch series for the CloudDeck VM
-# (Bazzite / Fedora 43, AMD). Mirrors upstream packaging/linux/copr/Sunshine.spec
+# (Bazzite, AMD; Fedora 43 on standard CloudDeck plans, 45 on Pro). Mirrors upstream packaging/linux/copr/Sunshine.spec
 # (same deps, compiler and feature flags), but:
 #   - installs to PREFIX instead of /usr, so it runs beside the stock RPM
 #     without rpm-ostree (docs/adr/0003)
@@ -9,7 +9,8 @@
 #     directory, like upstream's AppImage: sunshine-launch cd's into the release
 #     before starting it, so one build runs from /var/opt/clouddeck-client
 #     (system install) or from ~/.local/share/clouddeck-client (per-user install)
-# Run inside a fedora:43 container as root:
+# Run inside a fedora:<version> container as root, one of FEDORA_VERSIONS; the bundle
+# is named after it (-fc<version>-) and only installs on that Fedora version:
 #   host/sunshine-patches/build.sh <repo-root> <out-dir>
 # SUNSHINE_TAG=vX.Y.Z builds another upstream tag than UPSTREAM_TAG (CI does this
 # for new Sunshine releases, see .github/workflows/sunshine-watch.yml).
@@ -20,7 +21,9 @@ OUT="$(mkdir -p "$2" && cd "$2" && pwd)"
 HERE="$REPO/host/sunshine-patches"
 PREFIX=/var/opt/clouddeck-client/sunshine
 PY=3.14
-GCC=14
+FC="$(rpm -E %fedora)"
+# Same compiler as upstream's Fedora package (packaging/linux/copr/Sunshine.spec).
+if [ "$FC" -ge 44 ]; then GCC=15; else GCC=14; fi
 WORK="${WORK:-/tmp/sunshine-build}"
 
 if ! command -v "gcc-$GCC" >/dev/null || [ "${FORCE_DEPS:-0}" = 1 ]; then
@@ -142,7 +145,7 @@ upstream_commit=$(git rev-parse HEAD)
 patches_applied=$APPLIED
 patch_id=$PATCH_ID
 built=$(date -u +%FT%TZ)
-builder=fedora:$(rpm -E %fedora) gcc-$GCC
+builder=fedora:$FC gcc-$GCC
 assets=relative
 patches=$([ "$FUZZY" = 1 ] && echo fuzzy || echo clean)
 EOF
@@ -156,7 +159,7 @@ if ldd "$ROOT/bin/sunshine" | grep -q 'not found'; then
   ldd "$ROOT/bin/sunshine" | grep 'not found'; exit 1
 fi
 
-NAME="clouddeck-sunshine-${TAG#v}-p${APPLIED}.${PATCH_ID}-fc$(rpm -E %fedora)-x86_64"
+NAME="clouddeck-sunshine-${TAG#v}-p${APPLIED}.${PATCH_ID}-fc$FC-x86_64"
 tar --zstd -C "$STAGE" -cf "$OUT/$NAME.tar.zst" "${PREFIX#/}"
 ( cd "$OUT" && sha256sum "$NAME.tar.zst" > "$NAME.tar.zst.sha256" )
 echo "== done: $OUT/$NAME.tar.zst"

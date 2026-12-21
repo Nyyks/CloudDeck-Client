@@ -1,6 +1,7 @@
 ---
-# Host-side builds: patched Sunshine for the CloudDeck VM (Fedora 43 / Bazzite),
-# the installable host bundle, and checks of the host install scripts.
+# Host-side builds: patched Sunshine for the CloudDeck VM (Bazzite; one build per
+# Fedora version in host/sunshine-patches/FEDORA_VERSIONS), the installable host
+# bundles, and checks of the host install scripts.
 name: Host
 permissions:
   contents: read
@@ -26,6 +27,10 @@ on:
         description: 'Git ref to build from (empty: the branch or tag this runs on)'
         required: false
         default: ''
+      fedora:
+        description: 'Fedora version to build for, e.g. 45 (empty: every version in host/sunshine-patches/FEDORA_VERSIONS)'
+        required: false
+        default: ''
   workflow_call:
     inputs:
       release_tag:
@@ -40,9 +45,13 @@ on:
         type: string
         required: false
         default: ''
+      fedora:
+        type: string
+        required: false
+        default: ''
 
 concurrency:
-  group: host-${{ github.ref }}-${{ inputs.release_tag }}-${{ inputs.sunshine_tag }}
+  group: host-${{ github.ref }}-${{ inputs.release_tag }}-${{ inputs.sunshine_tag }}-${{ inputs.fedora }}
   cancel-in-progress: true
 
 jobs:
@@ -52,6 +61,7 @@ jobs:
       sunshine_tag: ${{ steps.p.outputs.sunshine_tag }}
       release_tag: ${{ steps.p.outputs.release_tag }}
       bundle_release: ${{ steps.p.outputs.bundle_release }}
+      fedora: ${{ steps.p.outputs.fedora }}
     steps:
       - uses: actions/checkout@v5
         with: { ref: '${{ inputs.ref }}' }
@@ -59,9 +69,13 @@ jobs:
         env:
           IN_SUNSHINE: ${{ inputs.sunshine_tag }}
           IN_RELEASE: ${{ inputs.release_tag }}
+          IN_FEDORA: ${{ inputs.fedora }}
         run: |
           SUN="${IN_SUNSHINE:-$(tr -d ' \r\n' < host/sunshine-patches/UPSTREAM_TAG)}"
           [[ "$SUN" =~ ^v[0-9][0-9.]*$ ]] || { echo "bad Sunshine tag: $SUN"; exit 1; }
+          # Refs from before FEDORA_VERSIONS existed only know Fedora 43.
+          FCS="${IN_FEDORA:-$(grep -Eo '^[0-9]+' host/sunshine-patches/FEDORA_VERSIONS 2>/dev/null || echo 43)}"
+          for fc in $FCS; do [[ "$fc" =~ ^[0-9]+$ ]] || { echo "bad Fedora version: $fc"; exit 1; }; done
           REL="$IN_RELEASE"
           [ -z "$REL" ] && [[ "$GITHUB_REF" == refs/tags/v* ]] && REL="$GITHUB_REF_NAME"
           {
@@ -69,8 +83,9 @@ jobs:
             echo "release_tag=$REL"
             # Bundles from real releases are auto-installed by the host updater; others aren't.
             echo "bundle_release=${REL:-dev-${GITHUB_SHA::7}}"
+            echo "fedora=$(jq -R . <<<"$FCS" | jq -cs .)"
           } >> "$GITHUB_OUTPUT"
-          echo "Sunshine $SUN, release ${REL:-(none, artifact only)}"
+          echo "Sunshine $SUN for Fedora $(paste -sd' ' <<<"$FCS"), release ${REL:-(none, artifact only)}"
 
   scripts:
     runs-on: ubuntu-24.04
@@ -88,24 +103,29 @@ jobs:
 
   sunshine:
     needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: ${{ fromJSON(needs.plan.outputs.fedora) }}
     runs-on: ubuntu-24.04
-    container: fedora:43
+    container: fedora:${{ matrix.fedora }}
     steps:
       - name: Install git
         run: dnf -y install git
       - uses: actions/checkout@v5
         with: { ref: '${{ inputs.ref }}' }
-      - name: Build patched Sunshine ${{ needs.plan.outputs.sunshine_tag }}
+      - name: Build patched Sunshine ${{ needs.plan.outputs.sunshine_tag }} for Fedora ${{ matrix.fedora }}
         env:
           SUNSHINE_TAG: ${{ needs.plan.outputs.sunshine_tag }}
+          FC: ${{ matrix.fedora }}
         run: |
           bash host/sunshine-patches/build.sh "$GITHUB_WORKSPACE" "$GITHUB_WORKSPACE/out"
           # Refs from before SUNSHINE_TAG existed build their pinned version instead.
-          ls out/clouddeck-sunshine-"${SUNSHINE_TAG#v}"-*.tar.zst >/dev/null 2>&1 ||
-            { echo "::error::built the wrong Sunshine version (this ref ignores SUNSHINE_TAG)"; ls out; exit 1; }
+          ls out/clouddeck-sunshine-"${SUNSHINE_TAG#v}"-*-fc"$FC"-x86_64.tar.zst >/dev/null 2>&1 ||
+            { echo "::error::built the wrong Sunshine or Fedora version (this ref ignores SUNSHINE_TAG?)"; ls out; exit 1; }
       - uses: actions/upload-artifact@v6
         with:
-          name: clouddeck-sunshine-${{ needs.plan.outputs.sunshine_tag }}-fc43-x86_64
+          name: clouddeck-sunshine-${{ needs.plan.outputs.sunshine_tag }}-fc${{ matrix.fedora }}-x86_64
           path: |
             out/*.tar.zst
             out/*.sha256
@@ -115,12 +135,18 @@ jobs:
 
   bundle:
     needs: [plan, scripts, sunshine]
+    # Bundles the Fedora versions that built, even if another one failed (the run
+    # still fails, so sunshine-watch.yml reports it).
+    if: always() && needs.plan.result == 'success' && needs.scripts.result == 'success' && needs.sunshine.result != 'cancelled'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
         with: { ref: '${{ inputs.ref }}' }
       - uses: actions/download-artifact@v5
-        with: { name: 'clouddeck-sunshine-${{ needs.plan.outputs.sunshine_tag }}-fc43-x86_64', path: sun }
+        with:
+          pattern: 'clouddeck-sunshine-${{ needs.plan.outputs.sunshine_tag }}-fc*-x86_64'
+          merge-multiple: true
+          path: sun
       - uses: actions/setup-go@v5
         with: { go-version: '1.27', cache: false }
       - name: Test and build the host agent (static Go)
@@ -134,8 +160,14 @@ jobs:
         env:
           BUNDLE_RELEASE: ${{ needs.plan.outputs.bundle_release }}
         run: |
-          # Absolute paths: v1.3.0's make-bundle.sh cd's before it copies its inputs.
-          bash host/install/make-bundle.sh "$GITHUB_WORKSPACE"/sun/clouddeck-sunshine-*.tar.zst "$GITHUB_WORKSPACE/clouddeck-agent" "$GITHUB_WORKSPACE/dist" "$BUNDLE_RELEASE"
+          shopt -s nullglob
+          tbs=("$GITHUB_WORKSPACE"/sun/clouddeck-sunshine-*.tar.zst)
+          [ "${#tbs[@]}" -gt 0 ] || { echo "::error::no Sunshine build succeeded"; exit 1; }
+          # One bundle per Fedora version. Absolute paths: v1.3.0's make-bundle.sh
+          # cd's before it copies its inputs.
+          for tb in "${tbs[@]}"; do
+            bash host/install/make-bundle.sh "$tb" "$GITHUB_WORKSPACE/clouddeck-agent" "$GITHUB_WORKSPACE/dist" "$BUNDLE_RELEASE"
+          done
           ls -l dist
       - uses: actions/upload-artifact@v6
         with:
@@ -147,7 +179,7 @@ jobs:
     # Tagged builds attach the server bundle to the GitHub Release (build.yml adds the
     # clients); sunshine-watch.yml attaches bundles for new Sunshine versions to the
     # latest release.
-    if: needs.plan.outputs.release_tag != ''
+    if: always() && needs.bundle.result == 'success' && needs.plan.outputs.release_tag != ''
     needs: [plan, bundle]
     runs-on: ubuntu-latest
     permissions:

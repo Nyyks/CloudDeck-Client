@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CloudDeck-Client host install for the CloudDeck VM (Bazzite / Fedora 43).
+# CloudDeck-Client host install for the CloudDeck VM (Bazzite; Fedora 43, or 45 on Pro).
 # Idempotent; undo with ./uninstall.sh. Every change is listed in docs/host-changes.md.
 #
 # Two modes, picked by who runs it:
@@ -48,6 +48,7 @@ STOCK_ASSETS="${CDC_STOCK_ASSETS:-/usr/share/sunshine}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
+warn() { echo "WARNING: $*" >&2; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -78,7 +79,6 @@ fi
 # shellcheck disable=SC1090
 . "$OS_RELEASE"
 [ "${ID:-}" = bazzite ] || [[ " ${ID_LIKE:-} " == *" fedora "* ]] || die "not a Bazzite/Fedora system (ID=${ID:-})"
-[ "${VERSION_ID:-}" = 43 ] || [ "$FORCE" -eq 1 ] || die "built for Fedora 43, this is ${VERSION_ID:-} (use --force to override)"
 STOCK_VER="$(rpm -q --qf '%{VERSION}' Sunshine 2>/dev/null)" || die "stock Sunshine RPM not found"
 [ -f "$SYSTEM_USER_UNITS/$UNIT" ] || die "Sunshine user unit $UNIT not found"
 
@@ -142,12 +142,27 @@ if [ -f "$HERE/BUNDLE-INFO" ]; then
 fi
 info "bundle: $NAME${BUNDLE_RELEASE:+ (release $BUNDLE_RELEASE)}"
 
+# Each bundle is built for one Fedora version (-fc<version>- in its name): the patched
+# Sunshine links against that version's libraries.
+BUNDLE_FC="$(sed -n 's/.*-fc\([0-9][0-9]*\)-[^-]*$/\1/p' <<<"$NAME")"
+BUNDLE_FC="${BUNDLE_FC:-43}"
+if [ "${VERSION_ID:-}" != "$BUNDLE_FC" ]; then
+    if [ "$FORCE" -eq 1 ]; then
+        warn "this bundle is built for Fedora $BUNDLE_FC, this CloudDeck runs Fedora ${VERSION_ID:-?}; installing anyway
+       (--force). If its Sunshine can't start here, the launcher falls back to stock Sunshine."
+    else
+        die "this bundle is built for Fedora $BUNDLE_FC, but this CloudDeck runs Fedora ${VERSION_ID:-?}.
+       Download the bundle whose name ends in -fc${VERSION_ID:-?}-x86_64.tar.gz from the latest release
+       (use --force to install this one anyway)."
+    fi
+fi
+
 BUILD_INFO="$(tar --zstd -xOf "$TARBALL" var/opt/clouddeck-client/sunshine/BUILD-INFO 2>/dev/null)" ||
     die "tarball has no BUILD-INFO"
 BUILT_FOR="$(sed -n 's/^upstream_tag=v\{0,1\}//p' <<<"$BUILD_INFO")"
 if [ "$MODE" = user ] && ! grep -qx 'assets=relative' <<<"$BUILD_INFO"; then
-    die "this bundle's Sunshine build only runs from /var/opt (built before per-user installs
-       existed). Use a newer bundle, or install it with sudo."
+    die "this bundle's Sunshine build only runs from /var/opt: it's from before CloudDeck-Client
+       1.3.0. Download the host bundle from the latest release, or install this one with sudo."
 fi
 
 # ---------------------------------------------------------------- version check

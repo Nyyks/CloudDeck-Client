@@ -4,6 +4,20 @@ All notable changes are recorded here, following [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- **Host bundles for CloudDeck Pro (Fedora 45).** The Pro plans run Fedora 45, and every host
+  bundle so far was built on Fedora 43, so `install.sh` refused it there. CI now builds Sunshine
+  once per Fedora version in `host/sunshine-patches/FEDORA_VERSIONS` (43 and 45; GCC 15 on 45,
+  like upstream's package). Each release, and the daily Sunshine watch, attaches a bundle per
+  Sunshine and Fedora version; the host updater already picks the one for its Fedora version.
+
+### Changed
+- `install.sh` checks the VM's Fedora version against the bundle's (`-fc<version>-` in its name)
+  instead of requiring 43, and names the file to download if they differ.
+- Install steps: pick the bundle by Sunshine and Fedora version, and remove older downloads
+  first. Every release so far had a bundle of the same name, so a new download could end up as
+  `…(1).tar.gz` while the install commands picked up the old file.
+
 ## [1.3.1] - 2026-12-15
 Host fix: the patched Sunshine now starts on CloudDeck VMs, so the microphone and the other
 host features work. The clients are unchanged since 1.2.2. Hosts on 1.3.0 that run on their

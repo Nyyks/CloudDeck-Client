@@ -3,7 +3,8 @@
 Day-to-day builds and tests run **locally**. GitHub Actions only runs for `v*`
 release tags (publishing a GitHub Release), or on demand ("Run workflow"). One
 exception: `sunshine-watch.yml` checks daily for a new Sunshine release and builds
-a host bundle for it (ADR-0014).
+a host bundle for it, one per Fedora version in `host/sunshine-patches/FEDORA_VERSIONS`
+(ADR-0014).
 
 ## Host: patched Sunshine + VM bundle (Docker)
 
@@ -11,6 +12,7 @@ a host bundle for it (ADR-0014).
 bash host/sunshine-patches/build-local.sh     # -> out/host/clouddeck-host-*.tar.gz
 CLEAN=1 bash host/sunshine-patches/build-local.sh   # from a fresh checkout
 SUNSHINE_TAG=v2026.1215.151033 bash host/sunshine-patches/build-local.sh   # another Sunshine version
+FEDORA=45 bash host/sunshine-patches/build-local.sh   # for Pro VMs (Fedora 45; default 43)
 ```
 
 Host script tests (no Docker, plain bash; `test-install.sh` as a normal user):
@@ -21,7 +23,9 @@ bash host/install/tests/test-healthcheck.sh   # health check
 bash host/install/tests/test-install.sh       # per-user install, updater, uninstall (stub systemctl/rpm)
 ```
 
-The script builds a `fedora:43` builder image once. The Sunshine checkout,
+The script builds a `fedora:<FEDORA>` builder image once per Fedora version. GCC
+follows upstream's Fedora package: 14 up to Fedora 43, 15 from 44 on. A bundle only
+installs on the Fedora version it was built on (`-fc<version>-` in its name). The Sunshine checkout,
 build tree and ccache live in Docker volumes, so after a patch change only the
 touched files recompile. The first build takes about 10 minutes.
 

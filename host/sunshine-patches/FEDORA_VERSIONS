@@ -1,0 +1,5 @@
+# Fedora versions of the CloudDeck VM images to build host bundles for, one per line.
+# 43: standard plans. 45: Pro plans (no root; per-user install).
+# CI (host.yml, sunshine-watch.yml) builds every Sunshine version for each of them.
+43
+45
