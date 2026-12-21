@@ -32,6 +32,12 @@ cat > "$T/stubs/systemctl" <<EOF
 echo "\$*" >> "$T/systemctl.log"
 exit 0
 EOF
+cat > "$T/stubs/ldd" <<'EOF'
+#!/bin/sh
+# TEST_LDD: what ldd reports (e.g. a missing library); nothing otherwise.
+[ -n "${TEST_LDD:-}" ] && printf '%s\n' "$TEST_LDD"
+exit 0
+EOF
 cat > "$T/stubs/systemd-run" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/systemd-run.log"
@@ -45,14 +51,16 @@ export PATH="$T/stubs:$PATH" CDC_OS_RELEASE="$T/sys/os-release" CDC_SYSTEM_USER_
     CDC_STOCK_ASSETS="$T/sys/assets" CDC_NO_NOTIFY=1 TEST_STOCK=2026.914.233613
 
 # A fake patched Sunshine build, packed like build.sh, then a bundle by make-bundle.sh.
-make_bundle() { # <sunshine-version> <release> [assets-line]   (BUNDLE_FC: Fedora version, default 43)
+make_bundle() { # <sunshine-version> <release> [assets-line]
+    # BUNDLE_FC: Fedora version (default 43). BUILD_EXTRA: another BUILD-INFO line (a rebuild).
     local ver="$1" rel="$2" assets="${3-assets=relative}" st="$T/stage-$1-$2" name fc="${BUNDLE_FC:-43}"
     name="clouddeck-sunshine-$ver-p2.abcd1234-fc$fc-x86_64"
     rm -rf "$st"; mkdir -p "$st/var/opt/clouddeck-client/sunshine/bin" "$st/var/opt/clouddeck-client/sunshine/share/sunshine"
     printf '#!/bin/sh\necho fake sunshine\n' > "$st/var/opt/clouddeck-client/sunshine/bin/sunshine"
     chmod +x "$st/var/opt/clouddeck-client/sunshine/bin/sunshine"
     echo '{"apps":[{"name":"Desktop"}]}' > "$st/var/opt/clouddeck-client/sunshine/share/sunshine/apps.json"
-    printf 'upstream_tag=v%s\npatch_id=abcd1234\n%s\n' "$ver" "$assets" > "$st/var/opt/clouddeck-client/sunshine/BUILD-INFO"
+    printf 'upstream_tag=v%s\npatch_id=abcd1234\n%s\n%s' "$ver" "$assets" "${BUILD_EXTRA:+$BUILD_EXTRA
+}" > "$st/var/opt/clouddeck-client/sunshine/BUILD-INFO"
     mkdir -p "$T/build"
     tar --zstd -C "$st" -cf "$T/build/$name.tar.zst" var/opt/clouddeck-client
     (cd "$T/build" && sha256sum "$name.tar.zst" > "$name.tar.zst.sha256")
@@ -134,6 +142,25 @@ out="$(bash "$BUNDLE_DIR/install.sh" </dev/null 2>&1)" && rc=0 || rc=$?
 check "Fedora 45: the Fedora 45 bundle installs" [ "$rc" -eq 0 ] &&
     [ "$(readlink "$BASE/sunshine")" = "$BASE/releases/clouddeck-sunshine-2026.914.233613-p2.abcd1234-fc45-x86_64" ]
 [ "$rc" -eq 0 ] || echo "$out"
+
+# A rebuild of the same version gets its own folder; the old one stays until pruned.
+fc45="$BASE/releases/clouddeck-sunshine-2026.914.233613-p2.abcd1234-fc45-x86_64"
+BUNDLE_FC=45 BUILD_EXTRA="built=rebuild" make_bundle 2026.914.233613 v9.9.9
+out="$(bash "$BUNDLE_DIR/install.sh" </dev/null 2>&1)" && rc=0 || rc=$?
+check "a rebuild with the same name installs" [ "$rc" -eq 0 ] && grep -q "another build of" <<<"$out"
+[ "$rc" -eq 0 ] || echo "$out"
+check "the rebuild is active, in its own folder" [ "$(readlink "$BASE/sunshine")" != "$fc45" ] &&
+    [[ "$(readlink "$BASE/sunshine")" == "$fc45"-???????? ]] && has "$BASE/sunshine/BUILD-INFO" '^built=rebuild$'
+check "the earlier build stays (a running Sunshine may use it)" [ -x "$fc45/bin/sunshine" ]
+
+# A build whose libraries the VM lacks is refused, and leaves nothing behind.
+active="$(readlink "$BASE/sunshine")"
+before="$(find "$BASE/releases" -mindepth 1 -maxdepth 1 | sort)"
+BUNDLE_FC=45 BUILD_EXTRA="built=newer-qt" make_bundle 2026.914.233613 v9.9.9
+out="$(TEST_LDD="libQt6Core.so.6: version Qt_6.12 not found (required by sunshine)" bash "$BUNDLE_DIR/install.sh" </dev/null 2>&1)" && rc=0 || rc=$?
+check "missing libraries: refused" [ "$rc" -ne 0 ] && grep -q "Qt_6.12 not found" <<<"$out"
+check "missing libraries: active build unchanged" [ "$(readlink "$BASE/sunshine")" = "$active" ]
+check "missing libraries: the unusable build is removed" [ "$(find "$BASE/releases" -mindepth 1 -maxdepth 1 | sort)" = "$before" ]
 printf 'ID=bazzite\nID_LIKE="fedora"\nVERSION_ID=43\n' > "$T/sys/os-release"
 
 # back to the matching v9.9.9 build, deferred, notify-only

@@ -27,18 +27,20 @@ if [ "$FC" -ge 44 ]; then GCC=15; else GCC=14; fi
 WORK="${WORK:-/tmp/sunshine-build}"
 
 if ! command -v "gcc-$GCC" >/dev/null || [ "${FORCE_DEPS:-0}" = 1 ]; then
-  echo "== deps (Fedora BuildRequires from upstream spec)"
-  dnf -y install --setopt=install_weak_deps=False \
+  echo "== deps (Fedora BuildRequires from upstream spec), from the Fedora $FC release repo"
+  # Build against the release's original packages, not its updates: the binary then
+  # runs on every CloudDeck image of this Fedora version, which has the same or newer
+  # libraries. (Built against the updates, it needed Qt 6.12, and the Fedora 45 Pro
+  # image had an older Qt.) distro-sync first takes the container's own packages back
+  # to the release versions, so the -devel packages match them.
+  dnf -y distro-sync --repo=fedora --setopt=install_weak_deps=False
+  dnf -y install --repo=fedora --setopt=install_weak_deps=False \
     cmake desktop-file-utils git libcap-devel libcurl-devel libdrm-devel libevdev-devel libva-devel \
     libX11-devel libxcb-devel libXcursor-devel libXfixes-devel libXi-devel libXinerama-devel libXrandr-devel \
     libXtst-devel openssl-devel pipewire-devel systemd-rpm-macros wget which appstream glslc \
     libappstream-glib vulkan-loader-devel libatomic xz libgudev-devel mesa-libGL-devel mesa-libgbm-devel \
     miniupnpc-devel nodejs-npm numactl-devel opus-devel pulseaudio-libs-devel qt6-qtbase-devel \
     qt6-qtsvg-devel systemd-udev uv "gcc$GCC" "gcc$GCC-c++" patch zstd file ccache
-  # The image's zstd tool can be older than the libzstd those packages pull in, and
-  # then refuses to run (fedora:45: zstd 1.5.7 with libzstd 1.6.0), which breaks the
-  # tar --zstd at the end. "install" leaves an installed package alone; upgrade it.
-  dnf -y upgrade --setopt=install_weak_deps=False zstd
 fi
 [ "${DEPS_ONLY:-0}" = 1 ] && { echo "deps installed"; exit 0; }
 

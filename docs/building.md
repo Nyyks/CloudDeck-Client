@@ -25,7 +25,9 @@ bash host/install/tests/test-install.sh       # per-user install, updater, unins
 
 The script builds a `fedora:<FEDORA>` builder image once per Fedora version. GCC
 follows upstream's Fedora package: 14 up to Fedora 43, 15 from 44 on. A bundle only
-installs on the Fedora version it was built on (`-fc<version>-` in its name). The Sunshine checkout,
+installs on the Fedora version it was built on (`-fc<version>-` in its name). The build
+dependencies come from that Fedora release's original repository, not its updates,
+so the binary needs no newer library than any CloudDeck image of that version has. The Sunshine checkout,
 build tree and ccache live in Docker volumes, so after a patch change only the
 touched files recompile. The first build takes about 10 minutes.
 

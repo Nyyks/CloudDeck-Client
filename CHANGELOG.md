@@ -17,6 +17,14 @@ All notable changes are recorded here, following [Keep a Changelog](https://keep
 - Install steps: pick the bundle by Sunshine and Fedora version, and remove older downloads
   first. Every release so far had a bundle of the same name, so a new download could end up as
   `…(1).tar.gz` while the install commands picked up the old file.
+- Host builds link against the Fedora release's original packages, not its updates, so they
+  run on every CloudDeck image of that Fedora version. A build against the Fedora 45 updates
+  needed Qt 6.12, which the Pro image doesn't have yet.
+
+### Fixed
+- `install.sh` reused an installed release folder of the same name without unpacking, so a
+  rebuilt bundle (same Sunshine version and patches) kept the old build. A rebuild now goes into
+  its own folder. A build the VM lacks libraries for is removed again instead of left behind.
 
 ## [1.3.1] - 2026-12-15
 Host fix: the patched Sunshine now starts on CloudDeck VMs, so the microphone and the other

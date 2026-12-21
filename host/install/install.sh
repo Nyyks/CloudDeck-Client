@@ -191,6 +191,13 @@ fi
 
 # ---------------------------------------------------------------- stage release
 REL="$BASE/releases/$NAME"
+# A rebuild of the same Sunshine version and patches has the same name (e.g. built
+# against other libraries). Keep it apart, so the folder a running Sunshine uses is
+# never replaced under it; the updater prunes the old one later.
+if [ -d "$REL" ] && [ "$(cat "$REL/BUILD-INFO" 2>/dev/null)" != "$BUILD_INFO" ]; then
+    REL="$REL-$(sha256sum <<<"$BUILD_INFO" | cut -c1-8)"
+    info "another build of $NAME is installed; this one goes to $(basename "$REL")"
+fi
 TS="$(date +%Y%m%d-%H%M%S)"
 BACKUP="$STATE_DIR/backup/$TS"
 mkdir -p "$BASE/releases" "$BASE/libexec" "$STATE_DIR"
@@ -220,9 +227,13 @@ elif [ -e "$REL/ALLOW-STOCK-VERSION" ]; then
     rm -f "$REL/ALLOW-STOCK-VERSION"
 fi
 
-missing="$(ldd "$REL/bin/sunshine" | grep 'not found' || true)"
+missing="$(ldd "$REL/bin/sunshine" 2>&1 | grep -E 'not found' || true)"
 if [ -n "$missing" ]; then
     echo "$missing" >&2
+    # Don't leave a build behind that can't run here (unless it's the active one).
+    if [ "$changed" -eq 1 ] && [ "$(readlink -f "$BASE/sunshine" 2>/dev/null)" != "$(readlink -f "$REL")" ]; then
+        rm -rf -- "$REL"
+    fi
     die "patched Sunshine is missing the libraries above on this host"
 fi
 

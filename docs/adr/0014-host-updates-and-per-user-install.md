@@ -72,7 +72,9 @@
   `host/sunshine-patches/FEDORA_VERSIONS` lists the versions; `host.yml` builds
   Sunshine in a `fedora:<version>` container for each (GCC as upstream's package:
   14 up to 43, 15 from 44), and the watch tracks Sunshine and Fedora version pairs
-  (issues name both). `install.sh` compares the VM's Fedora with the bundle's
+  (issues name both). Builds link against the release repository only (no
+  updates; `dnf distro-sync --repo=fedora` first): CloudDeck images lag behind
+  Fedora's updates (the Pro image lacked Qt 6.12). `install.sh` compares the VM's Fedora with the bundle's
   (`-fc<version>-`); the updater already picked bundles by Fedora version. A ref
   without `FEDORA_VERSIONS` (1.3.1 and older) builds only Fedora 43, because its
   `install.sh` refuses any other version.
